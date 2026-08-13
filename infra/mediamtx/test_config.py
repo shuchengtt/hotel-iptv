@@ -1,0 +1,32 @@
+from pathlib import Path
+import re
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class MediaMtxConfigTest(unittest.TestCase):
+    def test_internal_anonymous_permissions_and_api_exposure(self) -> None:
+        config = (Path(__file__).with_name("mediamtx.yml")).read_text(encoding="utf-8")
+        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+
+        self.assertRegex(
+            config,
+            re.compile(
+                r"authInternalUsers:\s*"
+                r"- user: any\s*pass:\s*ips: \[\]\s*permissions:\s*"
+                r"- action: publish\s*path:\s*"
+                r"- action: read\s*path:\s*"
+                r"- action: api\s*path:",
+                re.DOTALL,
+            ),
+        )
+        self.assertIn("metrics: false", config)
+        self.assertIn("pprof: false", config)
+        self.assertIn("playback: false", config)
+        self.assertNotRegex(compose, r'"?9997:9997')
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,21 @@ metrics: false
 pprof: false
 playback: false
 
+# Control API access is anonymous only inside Compose's private backend network.
+# Port 9997 is intentionally not published by compose.yaml.
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: publish
+        path:
+      - action: read
+        path:
+      - action: api
+        path:
+
 rtsp: true
 rtspTransports: [tcp]
 rtspAddress: :8554
