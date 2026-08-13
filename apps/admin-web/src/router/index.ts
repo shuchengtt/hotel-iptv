@@ -9,6 +9,7 @@ import AdminLayout from '@/layouts/AdminLayout.vue'
 import { useAuthStore } from '@/stores/auth'
 import LoginView from '@/views/LoginView.vue'
 import PlaceholderView from '@/views/PlaceholderView.vue'
+import HotelView from '@/views/HotelView.vue'
 
 const protectedPages = [
   { path: 'dashboard', name: 'dashboard', title: '运行概览' },
@@ -19,6 +20,10 @@ const protectedPages = [
   { path: 'publish-history', name: 'publish-history', title: '发布记录' },
   { path: 'account', name: 'account', title: '账号安全' },
 ] as const
+
+const pageComponents = {
+  hotel: HotelView,
+} as const
 
 export function createAppRouter(
   history: RouterHistory = createMemoryHistory(),
@@ -39,7 +44,9 @@ export function createAppRouter(
         children: protectedPages.map((page) => ({
           path: page.path,
           name: page.name,
-          component: PlaceholderView,
+          component: page.name in pageComponents
+            ? pageComponents[page.name as keyof typeof pageComponents]
+            : PlaceholderView,
           meta: { title: page.title },
           props: { title: page.title },
         })),

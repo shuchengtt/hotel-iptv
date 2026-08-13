@@ -180,27 +180,27 @@ git commit -m "前端：实现管理端草稿状态与接口契约"
 - Create: `apps/admin-web/src/components/PageHeader.vue`
 - Test: `apps/admin-web/src/views/HotelView.spec.ts`
 
-- [ ] **Step 1: Write failing form tests**
+- [x] **Step 1: Write failing form tests**
 
 Cover required hotel name, welcome message, phone, address, description, logo upload and gallery upload. Assert that `保存草稿` calls the draft endpoint and does not call `/publish`.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `pnpm --dir apps/admin-web vitest run src/views/HotelView.spec.ts`
 
 Expected: FAIL because the view is absent.
 
-- [ ] **Step 3: Implement the hotel editor**
+- [x] **Step 3: Implement the hotel editor**
 
 Use a compact two-column form above 1200px and one column below it. Restrict image MIME types and size before upload; render returned asset URLs as actual thumbnails with remove controls.
 
-- [ ] **Step 4: Verify form behavior**
+- [x] **Step 4: Verify form behavior**
 
 Run: `pnpm --dir apps/admin-web vitest run src/views/HotelView.spec.ts`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit hotel editing**
+- [x] **Step 5: Commit hotel editing**
 
 ```powershell
 git add apps/admin-web/src/views/HotelView.vue apps/admin-web/src/components/PageHeader.vue apps/admin-web/src/views/HotelView.spec.ts
