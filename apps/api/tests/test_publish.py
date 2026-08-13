@@ -470,6 +470,44 @@ async def test_commit_failure_rolls_back_runtime_and_records_failure(
 
 
 @pytest.mark.asyncio
+async def test_only_removed_channel_commit_failure_restores_old_streams(
+    db_session, publish_state, monkeypatch
+) -> None:
+    channel_id = publish_state.channel.id
+    publish_state.channel.enabled = False
+    manager = FakeStreamManager()
+    service = PublishService(db_session, FakeProbe(), manager, FakeWsHub())
+    original_commit = db_session.commit
+    attempts = 0
+
+    async def fail_first_commit() -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("commit exploded")
+        await original_commit()
+
+    monkeypatch.setattr(db_session, "commit", fail_first_commit)
+
+    with pytest.raises(PublishRejected) as rejected:
+        await service.publish(publish_state.actor_id)
+
+    current = await db_session.scalar(select(CurrentPublishedVersion))
+    assert current is not None
+    assert current.published_version_id == publish_state.old_version_id
+    assert manager.candidates == []
+    assert manager.activated == []
+    assert manager.stopped_channels == [channel_id]
+    assert len(manager.restored) == 1
+    assert [spec.source_url for spec in manager.restored[0]] == [
+        "rtsp://old.example/cctv1"
+    ]
+    job = await get_publish_job(db_session, rejected.value.job_id)
+    assert job is not None
+    assert job.status == "failed"
+
+
+@pytest.mark.asyncio
 async def test_broadcast_failure_does_not_turn_committed_publish_into_error(
     db_session, publish_state
 ) -> None:

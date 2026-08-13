@@ -97,7 +97,7 @@ class PublishService:
             changed_specs = _changed_specs(old_specs, new_specs)
             removed_ids = _removed_channel_ids(old_specs, new_specs)
 
-            runtime_started = bool(changed_specs)
+            runtime_started = bool(changed_specs or removed_ids)
             candidate_paths = await asyncio.gather(
                 *(
                     self._stream_manager.start_candidate(job_id, spec)
