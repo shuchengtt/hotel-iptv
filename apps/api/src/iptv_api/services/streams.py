@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import shlex
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -21,6 +22,9 @@ StreamState = Literal["disabled", "starting", "running", "reconnecting", "error"
 ProcessFactory = Callable[..., Awaitable["ManagedProcess"]]
 Sleep = Callable[[float], Awaitable[None]]
 WorkerKey = tuple[Literal["production", "candidate"], UUID, UUID]
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -192,6 +196,16 @@ class StreamManager:
         )
         return path
 
+    async def stop_candidates(self, job_id: UUID) -> None:
+        async with self._lock:
+            keys = [
+                key
+                for key in self._workers
+                if key[0] == "candidate" and key[1] == job_id
+            ]
+            for key in keys:
+                await self._stop_worker_locked(key)
+
     async def wait_ready(self, path: str, timeout_seconds: int) -> None:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_seconds
@@ -224,7 +238,10 @@ class StreamManager:
 
     async def _stop_worker(self, key: WorkerKey) -> None:
         async with self._lock:
-            worker = self._workers.pop(key, None)
+            await self._stop_worker_locked(key)
+
+    async def _stop_worker_locked(self, key: WorkerKey) -> None:
+        worker = self._workers.pop(key, None)
         if worker is None:
             return
         worker.stopping.set()
@@ -234,9 +251,9 @@ class StreamManager:
         await asyncio.gather(worker.task, return_exceptions=True)
 
     async def shutdown(self) -> None:
-        await asyncio.gather(
-            *(self._stop_worker(key) for key in list(self._workers))
-        )
+        async with self._lock:
+            for key in list(self._workers):
+                await self._stop_worker_locked(key)
 
     async def _start(
         self,
@@ -246,13 +263,13 @@ class StreamManager:
         *,
         persist_runtime: bool,
     ) -> None:
-        await self._stop_worker(key)
-        stopping = asyncio.Event()
-        task = asyncio.create_task(
-            self._supervise(key, spec, output_path, stopping, persist_runtime),
-            name=f"ffmpeg-{spec.slug}-{key}",
-        )
         async with self._lock:
+            await self._stop_worker_locked(key)
+            stopping = asyncio.Event()
+            task = asyncio.create_task(
+                self._supervise(key, spec, output_path, stopping, persist_runtime),
+                name=f"ffmpeg-{spec.slug}-{key}",
+            )
             self._workers[key] = _Worker(task=task, stopping=stopping)
 
     async def _supervise(
@@ -309,7 +326,9 @@ class StreamManager:
             raise
         finally:
             if persist_runtime and stopping.is_set():
-                await self._runtime_store.update(spec.channel_id, "disabled", retry_count, None)
+                await self._update(
+                    spec.channel_id, "disabled", retry_count, None, persist_runtime
+                )
 
     async def _stop_process(self, worker: _Worker) -> None:
         process = worker.process
@@ -335,7 +354,15 @@ class StreamManager:
         persist_runtime: bool,
     ) -> None:
         if persist_runtime:
-            await self._runtime_store.update(channel_id, state, retry_count, last_error)
+            try:
+                await self._runtime_store.update(
+                    channel_id, state, retry_count, last_error
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to persist stream runtime state",
+                    extra={"channel_id": str(channel_id), "stream_state": state},
+                )
 
     def _output_url(self, path: str) -> str:
         return f"{self._output_base_url}/{path.lstrip('/')}"

@@ -63,6 +63,15 @@ class FakeProcess:
         self._finished.set()
 
 
+class DelayedTerminateProcess(FakeProcess):
+    def __init__(self) -> None:
+        super().__init__(stop_on_terminate=False)
+
+    def finish_termination(self) -> None:
+        self.returncode = -15
+        self._finished.set()
+
+
 class FakeProcessFactory:
     def __init__(self, processes: list[FakeProcess]):
         self.processes = processes
@@ -244,6 +253,110 @@ async def test_same_job_can_run_one_candidate_per_channel(stream_spec) -> None:
         assert second_process.returncode is None
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_stop_candidates_stops_only_publishers_for_requested_job(
+    stream_spec,
+) -> None:
+    job_id = uuid4()
+    other_job_id = uuid4()
+    second_spec = replace(stream_spec, channel_id=uuid4(), slug="cctv2")
+    first_process = FakeProcess()
+    second_process = FakeProcess()
+    other_process = FakeProcess()
+    factory = FakeProcessFactory([first_process, second_process, other_process])
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=FakeRuntimeStore(),
+        process_factory=factory,
+    )
+
+    await manager.start_candidate(job_id, stream_spec)
+    await manager.start_candidate(job_id, second_spec)
+    await manager.start_candidate(other_job_id, stream_spec)
+    await _eventually(lambda: len(factory.commands) == 3)
+
+    await manager.stop_candidates(job_id)
+
+    assert first_process.terminated is True
+    assert second_process.terminated is True
+    assert other_process.returncode is None
+
+    await manager.shutdown()
+    assert other_process.terminated is True
+
+
+@pytest.mark.asyncio
+async def test_concurrent_replacement_for_same_worker_key_leaves_one_child(
+    stream_spec,
+) -> None:
+    first_process = DelayedTerminateProcess()
+    second_process = FakeProcess()
+    third_process = FakeProcess()
+    factory = FakeProcessFactory([first_process, second_process, third_process])
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=FakeRuntimeStore(),
+        process_factory=factory,
+        terminate_timeout_seconds=1,
+    )
+    await manager.activate(stream_spec)
+    await _eventually(lambda: len(factory.commands) == 1)
+
+    first_replacement = asyncio.create_task(manager.activate(stream_spec))
+    await _eventually(lambda: first_process.terminated)
+    second_replacement = asyncio.create_task(manager.activate(stream_spec))
+    await asyncio.sleep(0)
+    first_process.finish_termination()
+    await asyncio.gather(first_replacement, second_replacement)
+    await _eventually(lambda: len(factory.commands) == 3)
+
+    assert second_process.terminated is True
+    assert third_process.returncode is None
+
+    await manager.shutdown()
+    assert first_process.returncode == -15
+    assert second_process.returncode == -15
+    assert third_process.terminated is True
+    assert third_process.returncode == -15
+
+
+@pytest.mark.asyncio
+async def test_runtime_store_failure_does_not_stop_reconnection_or_orphan_child(
+    stream_spec,
+) -> None:
+    class FailingRuntimeStore(FakeRuntimeStore):
+        async def update(
+            self, channel_id, state, retry_count, last_error=None
+        ) -> None:
+            await super().update(channel_id, state, retry_count, last_error)
+            if state in {"running", "reconnecting"}:
+                raise RuntimeError("database unavailable")
+
+    first_process = FakeProcess(return_code=7)
+    second_process = FakeProcess()
+    factory = FakeProcessFactory([first_process, second_process])
+    delays: list[float] = []
+
+    async def immediate_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=FailingRuntimeStore(),
+        process_factory=factory,
+        sleep=immediate_sleep,
+    )
+
+    await manager.activate(stream_spec)
+    await _eventually(lambda: len(factory.commands) == 2)
+
+    assert delays == [1]
+    assert second_process.returncode is None
+
+    await manager.shutdown()
+    assert second_process.terminated is True
 
 
 @pytest.mark.asyncio
