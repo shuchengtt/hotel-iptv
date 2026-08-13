@@ -133,27 +133,27 @@ git commit -m "电视端：搭建Android TV工程与页面导航"
 - Create: `apps/android-tv/app/src/main/java/com/example/iptv/ui/SetupScreen.kt`
 - Test: `apps/android-tv/app/src/test/java/com/example/iptv/data/RegistrationTest.kt`
 
-- [ ] **Step 1: Write failing setup and registration tests**
+- [x] **Step 1: Write failing setup and registration tests**
 
 Cover URL normalization, HTTP/HTTPS-only validation, emulator default, stable generated terminal UUID, device metadata submission, successful registration and retryable connection errors. Assert that no room number is requested.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest --tests *RegistrationTest`
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implement setup and auto-registration**
+- [x] **Step 3: Implement setup and auto-registration**
 
 Build a D-pad keyboard-compatible URL form with `连接服务器`. Store the accepted URL and generated ID in DataStore, then register with app version, Android version, model and current IP address.
 
-- [ ] **Step 4: Verify registration**
+- [x] **Step 4: Verify registration**
 
 Run: `apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest --tests *RegistrationTest`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit setup and registration**
+- [x] **Step 5: Commit setup and registration**
 
 ```powershell
 git add apps/android-tv/app/src/main/java/com/example/iptv/data apps/android-tv/app/src/main/java/com/example/iptv/ui/SetupScreen.kt apps/android-tv/app/src/test
