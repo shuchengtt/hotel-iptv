@@ -3,11 +3,13 @@ package com.example.iptv.player
 import com.example.iptv.domain.Channel
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PlayerControllerTest {
     @Test
     fun `player always requests TCP and channel navigation wraps`() = runTest {

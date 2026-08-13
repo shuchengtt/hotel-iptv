@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import com.example.iptv.domain.Channel
@@ -45,6 +46,7 @@ class Media3PlaybackEngineFactory(private val context: Context) : PlaybackEngine
     override fun create(forceRtpTcp: Boolean): PlaybackEngine = Media3PlaybackEngine(context, forceRtpTcp)
 }
 
+@UnstableApi
 private class Media3PlaybackEngine(context: Context, forceRtpTcp: Boolean) : PlaybackEngine {
     private val mediaSourceFactory = RtspMediaSource.Factory().setForceUseRtpTcp(forceRtpTcp)
     private val exoPlayer = ExoPlayer.Builder(context).setMediaSourceFactory(mediaSourceFactory).build()
@@ -178,4 +180,3 @@ class PlayerController(
         private const val OVERLAY_MILLIS = 3_000L
     }
 }
-
