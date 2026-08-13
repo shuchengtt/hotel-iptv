@@ -3,7 +3,7 @@ import json
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from iptv_api.models import DraftAnnouncement, DraftChannel, PublishedVersion, StreamRuntime
 from iptv_api.schemas import build_published_snapshot
@@ -124,3 +124,45 @@ async def test_published_versions_receive_monotonically_increasing_numbers(db_se
 
     assert first.version >= 1
     assert second.version == first.version + 1
+
+
+@pytest.mark.asyncio
+async def test_published_version_rejects_explicit_version(db_session) -> None:
+    db_session.add(
+        PublishedVersion(
+            version=999,
+            public_payload={"channels": []},
+            private_source_payload_encrypted={"channels": []},
+        )
+    )
+
+    with pytest.raises(DBAPIError):
+        await db_session.flush()
+
+
+@pytest.mark.asyncio
+async def test_published_version_cannot_be_updated(db_session) -> None:
+    version = PublishedVersion(
+        public_payload={"channels": []},
+        private_source_payload_encrypted={"channels": []},
+    )
+    db_session.add(version)
+    await db_session.flush()
+    version.public_payload = {"channels": [{"number": 1}]}
+
+    with pytest.raises(DBAPIError):
+        await db_session.flush()
+
+
+@pytest.mark.asyncio
+async def test_published_version_cannot_be_deleted(db_session) -> None:
+    version = PublishedVersion(
+        public_payload={"channels": []},
+        private_source_payload_encrypted={"channels": []},
+    )
+    db_session.add(version)
+    await db_session.flush()
+    await db_session.delete(version)
+
+    with pytest.raises(DBAPIError):
+        await db_session.flush()

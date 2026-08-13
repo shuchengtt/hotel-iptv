@@ -105,7 +105,7 @@ def upgrade() -> None:
     op.create_table(
         "published_versions",
         _id_column(),
-        sa.Column("version", sa.Integer(), sa.Identity(start=1), nullable=False),
+        sa.Column("version", sa.Integer(), sa.Identity(start=1, always=True), nullable=False),
         sa.Column("public_payload", postgresql.JSONB(), nullable=False),
         sa.Column("private_source_payload_encrypted", postgresql.JSONB(), nullable=False),
         sa.Column("is_current", sa.Boolean(), nullable=False, server_default=sa.false()),

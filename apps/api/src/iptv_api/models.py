@@ -114,7 +114,7 @@ class PublishedVersion(Base):
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
     version: Mapped[int] = mapped_column(
-        Integer, Identity(start=1), unique=True, nullable=False
+        Integer, Identity(start=1, always=True), unique=True, nullable=False
     )
     public_payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     private_source_payload_encrypted: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)

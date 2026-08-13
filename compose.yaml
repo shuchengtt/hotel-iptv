@@ -41,8 +41,6 @@ services:
       PUBLIC_RTSP_PORT: ${PUBLIC_RTSP_PORT:-8554}
       MEDIAMTX_API_URL: http://mediamtx:9997
       ASSETS_DIR: /data/assets
-      ADMIN_BOOTSTRAP_USERNAME: ${ADMIN_BOOTSTRAP_USERNAME:-admin}
-      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:?Set ADMIN_BOOTSTRAP_PASSWORD before the first migration}
     volumes:
       - assets_data:/data/assets
     depends_on:
@@ -55,6 +53,21 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    networks:
+      - backend
+
+  migrate:
+    build:
+      context: ./apps/api
+    profiles: ["tools"]
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-iptv}:${POSTGRES_PASSWORD:-iptv-local-password}@postgres:5432/${POSTGRES_DB:-iptv}
+      ADMIN_BOOTSTRAP_USERNAME: ${ADMIN_BOOTSTRAP_USERNAME:-admin}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - backend
 
