@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from iptv_api.config import Settings
 from iptv_api.dependencies import (
@@ -24,6 +25,7 @@ from iptv_api.services.assets import (
     safe_asset_path,
     validate_and_store_image,
 )
+from iptv_api.services.probe import ProbeError, SourceCredentials, SourceProbe
 
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin-content"])
@@ -215,6 +217,10 @@ def _uuid(value: UUID | None) -> str | None:
     return None if value is None else str(value)
 
 
+def get_source_probe() -> SourceProbe:
+    return SourceProbe()
+
+
 async def _commit_or_conflict(db: AsyncSession) -> None:
     try:
         await db.commit()
@@ -367,6 +373,38 @@ async def delete_channel(
     except IntegrityError:
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="频道正在被使用") from None
+
+
+@router.post("/draft/channels/{channel_id}/probe")
+async def probe_channel(
+    channel_id: UUID,
+    _: AdminSession = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+    source_probe: SourceProbe = Depends(get_source_probe),
+) -> dict:
+    channel = await db.get(DraftChannel, channel_id)
+    if channel is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="频道不存在")
+    source = SourceCredentials(
+        source_type=channel.source_type,
+        source_url=channel.source_url,
+        source_username=channel.source_username,
+        source_password_encrypted=channel.source_password_encrypted,
+        source_headers_encrypted=channel.source_headers_encrypted,
+    )
+    try:
+        result = await run_in_threadpool(source_probe.probe, source)
+    except ProbeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from None
+    return {
+        "video_codec": result.video_codec,
+        "audio_codec": result.audio_codec,
+        "width": result.width,
+        "height": result.height,
+        "frame_rate": result.frame_rate,
+        "bitrate_bps": result.bitrate_bps,
+        "compatible": result.compatible,
+    }
 
 
 @router.get("/draft/announcements")

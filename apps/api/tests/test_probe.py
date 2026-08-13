@@ -1,0 +1,350 @@
+import json
+import os
+import signal
+import subprocess
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+from argon2 import PasswordHasher
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from iptv_api.main import app
+from iptv_api.models import Admin, DraftChannel
+from iptv_api.routes.admin_content import get_source_probe
+from iptv_api.security import encrypt_source_secret
+from iptv_api.services.mediamtx import (
+    MediaMtxClient,
+    MediaMtxConnectionError,
+    MediaMtxSchemaError,
+)
+from iptv_api.services.probe import (
+    ProbeTimeout,
+    SourceCredentials,
+    SourceProbe,
+    SubprocessRunner,
+)
+
+
+@pytest.fixture
+def ffprobe_h264_aac_payload() -> dict[str, Any]:
+    return {
+        "streams": [
+            {
+                "codec_type": "video",
+                "codec_name": "h264",
+                "width": 1920,
+                "height": 1080,
+                "avg_frame_rate": "30000/1001",
+                "bit_rate": "4500000",
+            },
+            {"codec_type": "audio", "codec_name": "aac", "bit_rate": "128000"},
+        ],
+        "format": {"bit_rate": "4628000"},
+    }
+
+
+@pytest.fixture
+def ffprobe_vp9_opus_payload() -> dict[str, Any]:
+    return {
+        "streams": [
+            {
+                "codec_type": "video",
+                "codec_name": "vp9",
+                "width": 1920,
+                "height": 1080,
+                "avg_frame_rate": "25/1",
+            },
+            {"codec_type": "audio", "codec_name": "opus"},
+        ],
+        "format": {"bit_rate": "1500000"},
+    }
+
+
+@dataclass
+class FakeRunner:
+    output: str
+    commands: list[tuple[list[str], int]] = field(default_factory=list)
+
+    def run(self, command: list[str], timeout_seconds: int) -> str:
+        self.commands.append((command, timeout_seconds))
+        return self.output
+
+
+@dataclass
+class FakeResponse:
+    status_code: int
+    payload: object
+
+    def json(self) -> object:
+        return self.payload
+
+
+@dataclass
+class FakeHttpTransport:
+    responses: dict[str, FakeResponse]
+    requests: list[str] = field(default_factory=list)
+
+    def get(self, url: str) -> FakeResponse:
+        self.requests.append(url)
+        return self.responses[url]
+
+
+def test_probe_accepts_h264_aac_1080p(ffprobe_h264_aac_payload) -> None:
+    result = SourceProbe().parse(ffprobe_h264_aac_payload)
+
+    assert result.compatible is True
+    assert result.video_codec == "h264"
+    assert result.audio_codec == "aac"
+    assert (result.width, result.height) == (1920, 1080)
+    assert result.frame_rate == pytest.approx(30000 / 1001)
+    assert result.bitrate_bps == 4_628_000
+
+
+def test_probe_accepts_hevc_aac_within_baseline() -> None:
+    result = SourceProbe().parse(
+        {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "hevc",
+                    "width": 1280,
+                    "height": 720,
+                    "avg_frame_rate": "50/1",
+                },
+                {"codec_type": "audio", "codec_name": "aac"},
+            ],
+            "format": {"bit_rate": "2500000"},
+        }
+    )
+
+    assert result.compatible is True
+    assert result.video_codec == "hevc"
+    assert result.bitrate_bps == 2_500_000
+
+
+def test_probe_rejects_vp9_opus(ffprobe_vp9_opus_payload) -> None:
+    assert SourceProbe().parse(ffprobe_vp9_opus_payload).compatible is False
+
+
+@pytest.mark.parametrize(
+    ("source_type", "url", "requires_rtsp_tcp"),
+    [
+        ("hls", "https://fixture/live/index.m3u8", False),
+        ("http_stream", "http://fixture/live/channel.ts", False),
+        ("http_stream", "https://fixture/live/channel.ts", False),
+        ("rtsp", "rtsp://fixture/source/cctv1", True),
+    ],
+)
+def test_probe_builds_supported_input_commands(
+    source_type, url, requires_rtsp_tcp
+) -> None:
+    command = SourceProbe().build_command(source_type, url)
+
+    assert ("-rtsp_transport" in command) is requires_rtsp_tcp
+    assert command[0] == "ffprobe"
+    assert command[command.index("-protocol_whitelist") + 1]
+    if requires_rtsp_tcp:
+        assert command[command.index("-rtsp_transport") + 1] == "tcp"
+
+
+def test_probe_decrypts_credentials_only_for_runner(
+    ffprobe_h264_aac_payload,
+) -> None:
+    runner = FakeRunner(json.dumps(ffprobe_h264_aac_payload))
+    probe = SourceProbe(runner=runner)
+
+    result = probe.probe(
+        SourceCredentials(
+            source_type="hls",
+            source_url="https://fixture/live/index.m3u8?token=private-token",
+            source_username="source-user",
+            source_password_encrypted=encrypt_source_secret("source-password"),
+            source_headers_encrypted={
+                "Authorization": encrypt_source_secret("Bearer private-header")
+            },
+        )
+    )
+
+    command, timeout_seconds = runner.commands[0]
+    assert result.compatible is True
+    assert timeout_seconds == 15
+    assert "source-password" in command[-1]
+    assert "Authorization: Bearer private-header" in command
+
+
+def test_subprocess_runner_terminates_process_group_on_timeout(monkeypatch) -> None:
+    class FakeProcess:
+        pid = 1234
+        returncode = None
+
+        def communicate(self, timeout: int) -> tuple[str, str]:
+            raise subprocess.TimeoutExpired("ffprobe", timeout)
+
+        def wait(self, timeout: int) -> int:
+            self.returncode = -signal.SIGTERM
+            return self.returncode
+
+    terminated: list[tuple[int, signal.Signals]] = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: FakeProcess())
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: terminated.append((pid, sig)))
+
+    with pytest.raises(ProbeTimeout):
+        SubprocessRunner().run(["ffprobe", "https://fixture/live.m3u8"], 15)
+
+    assert terminated == [(1234, signal.SIGTERM)]
+
+
+def test_mediamtx_path_ready_treats_not_ready_and_404_as_false() -> None:
+    transport = FakeHttpTransport(
+        {
+            "http://mediamtx:9997/v3/paths/get/live/not-ready": FakeResponse(
+                200, {"name": "live/not-ready", "ready": False}
+            ),
+            "http://mediamtx:9997/v3/paths/get/live/missing": FakeResponse(404, {}),
+        }
+    )
+    client = MediaMtxClient(transport=transport)
+
+    assert client.path_ready("/live/not-ready") is False
+    assert client.path_ready("/live/missing") is False
+
+
+def test_mediamtx_path_ready_returns_ready_status() -> None:
+    transport = FakeHttpTransport(
+        {
+            "http://mediamtx:9997/v3/paths/get/live/cctv1": FakeResponse(
+                200, {"name": "live/cctv1", "ready": True}
+            ),
+        }
+    )
+
+    assert MediaMtxClient(transport=transport).path_ready("/live/cctv1") is True
+
+
+def test_mediamtx_lists_paths_and_sessions() -> None:
+    transport = FakeHttpTransport(
+        {
+            "http://mediamtx:9997/v3/paths/list": FakeResponse(
+                200, {"itemCount": 1, "pageCount": 1, "items": [{"name": "live/cctv1"}]}
+            ),
+            "http://mediamtx:9997/v3/rtsp/sessions/list": FakeResponse(
+                200, {"itemCount": 1, "pageCount": 1, "items": [{"id": "session-1"}]}
+            ),
+        }
+    )
+    client = MediaMtxClient(transport=transport)
+
+    assert client.list_paths() == [{"name": "live/cctv1"}]
+    assert client.list_sessions() == [{"id": "session-1"}]
+
+
+def test_mediamtx_rejects_unexpected_control_schema() -> None:
+    transport = FakeHttpTransport(
+        {
+            "http://mediamtx:9997/v3/paths/list": FakeResponse(200, {"paths": []}),
+        }
+    )
+
+    with pytest.raises(MediaMtxSchemaError):
+        MediaMtxClient(transport=transport).list_paths()
+
+
+def test_mediamtx_wraps_transport_failure() -> None:
+    class FailingTransport:
+        def get(self, url: str) -> FakeResponse:
+            raise OSError("network unavailable")
+
+    with pytest.raises(MediaMtxConnectionError):
+        MediaMtxClient(transport=FailingTransport()).list_paths()
+
+
+@pytest.fixture
+async def probe_client(db_session):
+    admin = await db_session.scalar(select(Admin).where(Admin.username == "admin"))
+    assert admin is not None
+    original_hash = admin.password_hash
+    admin.password_hash = PasswordHasher().hash("correct-password")
+    await db_session.commit()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        login = await client.post(
+            "/api/v1/admin/auth/login",
+            json={"username": "admin", "password": "correct-password"},
+        )
+        assert login.status_code == 200
+        client.headers["X-CSRF-Token"] = login.json()["csrf_token"]
+        yield client
+
+    admin.password_hash = original_hash
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_probe_route_uses_persisted_draft_without_mutating_it(
+    probe_client, db_session, monkeypatch, ffprobe_h264_aac_payload
+) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv1")
+    )
+    assert channel is not None
+    original = (
+        channel.source_type,
+        channel.source_url,
+        channel.source_username,
+        channel.source_password_encrypted,
+        dict(channel.source_headers_encrypted),
+    )
+    channel.source_type = "hls"
+    channel.source_url = "https://fixture/live/index.m3u8?token=private-token"
+    channel.source_username = "source-user"
+    channel.source_password_encrypted = encrypt_source_secret("source-password")
+    channel.source_headers_encrypted = {
+        "Authorization": encrypt_source_secret("Bearer private-header")
+    }
+    await db_session.commit()
+    persisted = (
+        channel.source_type,
+        channel.source_url,
+        channel.source_username,
+        channel.source_password_encrypted,
+        dict(channel.source_headers_encrypted),
+    )
+
+    runner = FakeRunner(json.dumps(ffprobe_h264_aac_payload))
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_source_probe,
+        lambda: SourceProbe(runner=runner),
+    )
+    try:
+        response = await probe_client.post(
+            f"/api/v1/admin/draft/channels/{channel.id}/probe"
+        )
+
+        await db_session.refresh(channel)
+        assert response.status_code == 200
+        assert response.json()["compatible"] is True
+        assert "private-token" not in response.text
+        assert "source-password" not in response.text
+        assert "private-header" not in response.text
+        assert (
+            channel.source_type,
+            channel.source_url,
+            channel.source_username,
+            channel.source_password_encrypted,
+            channel.source_headers_encrypted,
+        ) == persisted
+    finally:
+        app.dependency_overrides.pop(get_source_probe, None)
+        (
+            channel.source_type,
+            channel.source_url,
+            channel.source_username,
+            channel.source_password_encrypted,
+            channel.source_headers_encrypted,
+        ) = original
+        await db_session.commit()
