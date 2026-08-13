@@ -354,21 +354,21 @@ git commit -m "前端：补充直播与终端运行监控"
 - Modify: `apps/admin-web/src/main.ts`
 - Modify: `apps/admin-web/package.json`
 
-- [ ] **Step 1: Write the failing Playwright workflow**
+- [x] **Step 1: Write the failing Playwright workflow**
 
 Mock or seed the API, then log in, edit hotel text, edit one channel source, add a scheduled announcement, publish version 2, and verify the dashboard reflects version 2. Add screenshots at 1366x768 and 1024x768 and assert no horizontal overflow.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `pnpm --dir apps/admin-web exec playwright test e2e/admin-publish.spec.ts`
 
 Expected: FAIL before styling and complete wiring.
 
-- [ ] **Step 3: Implement responsive styles and test hooks**
+- [x] **Step 3: Implement responsive styles and test hooks**
 
 Define neutral surfaces with distinct green success, amber warning and red error states. Keep controls at stable dimensions, prevent table action wrapping, and provide tooltips for icon-only actions.
 
-- [ ] **Step 4: Run complete web verification**
+- [x] **Step 4: Run complete web verification**
 
 ```powershell
 pnpm --dir apps/admin-web vitest run
@@ -379,7 +379,7 @@ pnpm --dir apps/admin-web exec playwright test
 
 Expected: unit tests, type checking, build and browser workflow all PASS; screenshots contain no overlap or clipped controls.
 
-- [ ] **Step 5: Commit the verified web console**
+- [x] **Step 5: Commit the verified web console**
 
 ```powershell
 git add apps/admin-web

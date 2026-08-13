@@ -44,9 +44,10 @@ export const useDraftStore = defineStore('draft', () => {
   let loadPromise: Promise<void> | null = null
 
   const dirtySections = computed<DraftSection[]>(() => {
+    const savedSections = savedDirtySections.value
     if (serverDraft === null || hotel.value === null) return []
 
-    const dirty = new Set<DraftSection>(savedDirtySections.value)
+    const dirty = new Set<DraftSection>(savedSections)
     if (!same(hotel.value, serverDraft.hotel)) dirty.add('hotel')
     if (!same(channels.value, serverDraft.channels)) dirty.add('channels')
     if (!same(announcements.value, serverDraft.announcements)) dirty.add('announcements')
@@ -77,6 +78,7 @@ export const useDraftStore = defineStore('draft', () => {
     if (loadPromise !== null) return loadPromise
 
     loading.value = true
+    savedDirtySections.value = []
     loadPromise = (async () => {
       try {
         const [serverHotel, serverChannels, serverAnnouncements, serverAssets] = await Promise.all([
@@ -92,7 +94,6 @@ export const useDraftStore = defineStore('draft', () => {
           assets: serverAssets,
         }
         serverDraft = clone(draft)
-        savedDirtySections.value = []
         applyDraft(draft)
         loaded.value = true
       } finally {
@@ -209,6 +210,7 @@ export const useDraftStore = defineStore('draft', () => {
     assets,
     loading,
     loaded,
+    savedDirtySections,
     dirtySections,
     loadDraft,
     editHotel,

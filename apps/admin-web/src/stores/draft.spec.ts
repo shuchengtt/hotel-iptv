@@ -150,6 +150,17 @@ describe('draft store', () => {
     expect(store.dirtySections).toEqual(['hotel'])
   })
 
+  it('reacts after dirty sections are read before the initial draft load', async () => {
+    api.updateHotel.mockResolvedValue({ ...hotel, name: '已保存草稿名称' })
+    const store = useDraftStore()
+    expect(store.dirtySections).toEqual([])
+
+    await store.loadDraft()
+    await store.saveHotel({ name: '已保存草稿名称' })
+
+    expect(store.dirtySections).toEqual(['hotel'])
+  })
+
   it('deduplicates concurrent draft loads', async () => {
     let resolveHotel!: (value: HotelDraft) => void
     api.getHotel.mockReturnValue(new Promise((resolve) => {

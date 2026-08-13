@@ -245,7 +245,7 @@ onMounted(async () => {
           <label class="field-row"><span>信号源类型</span>
             <el-select v-model="form.sourceType"><el-option label="RTSP" value="rtsp" /><el-option label="HLS" value="hls" /><el-option label="HTTP 连续流" value="http_stream" /></el-select>
           </label>
-          <label class="field-row field-wide"><span>信号源地址</span><el-input v-model="form.sourceUrl" placeholder="输入完整的新地址可替换现有信号源" /></label>
+          <label class="field-row field-wide"><span>信号源地址</span><el-input v-model="form.sourceUrl" data-testid="channel-source-url" placeholder="输入完整的新地址可替换现有信号源" /></label>
           <label class="field-row"><span>源用户名</span><el-input v-model="form.sourceUsername" /></label>
           <label class="field-row"><span>源密码</span><el-input v-model="form.sourcePassword" type="password" show-password /></label>
         </div>

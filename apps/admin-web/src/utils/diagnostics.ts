@@ -17,5 +17,6 @@ export function redactDiagnostic(value: unknown, key = ''): unknown {
 }
 
 export function diagnosticText(value: unknown): string {
+  if (value === null || value === undefined || value === '') return ''
   return String(redactDiagnostic(value))
 }

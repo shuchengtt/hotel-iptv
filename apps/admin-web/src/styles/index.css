@@ -325,9 +325,9 @@ input {
 .panel-title h2 { margin: 0; font-size: 15px; }
 .panel-title span { color: var(--muted); font-size: 12px; }
 
-.runtime-table { min-width: 880px; }
+.runtime-table { min-width: 0; }
 .runtime-table-head,
-.runtime-table-row { display: grid; grid-template-columns: minmax(160px, 1.2fr) 100px 80px 80px 90px 130px minmax(180px, 1fr); min-height: 54px; align-items: center; gap: 12px; padding: 0 16px; }
+.runtime-table-row { display: grid; grid-template-columns: minmax(130px, 1.3fr) 80px 58px 58px 72px 116px minmax(92px, 1fr); min-height: 54px; align-items: center; gap: 8px; padding: 0 14px; }
 .runtime-table-head { min-height: 42px; border-bottom: 1px solid var(--border); background: #f7f9f7; color: var(--muted); font-size: 12px; font-weight: 600; }
 .runtime-table-row { border-bottom: 1px solid #e9edea; color: #3e4741; font-size: 12px; }
 .runtime-table-row > span:first-child strong,

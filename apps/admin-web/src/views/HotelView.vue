@@ -120,6 +120,7 @@ onMounted(async () => {
         <el-button
           type="primary"
           :loading="saving"
+          :disabled="draftStore.loading || !draftStore.loaded"
           data-testid="save-hotel"
           @click="save"
         >
@@ -132,7 +133,7 @@ onMounted(async () => {
       {{ successMessage }}
     </div>
 
-    <form class="hotel-form" @submit.prevent="save">
+    <form class="hotel-form" :class="{ 'form-disabled': draftStore.loading || !draftStore.loaded }" @submit.prevent="save">
       <section class="form-section">
         <div class="section-heading">
           <h2>基本资料</h2>
@@ -141,17 +142,18 @@ onMounted(async () => {
         <div class="form-grid">
           <label class="field-row">
             <span>酒店名称 *</span>
-            <el-input v-model="form.name" maxlength="255" data-testid="hotel-name" />
+            <el-input v-model="form.name" :disabled="draftStore.loading || !draftStore.loaded" maxlength="255" data-testid="hotel-name" />
             <small v-if="errors.name" class="field-error">{{ errors.name }}</small>
           </label>
           <label class="field-row">
             <span>联系电话</span>
-            <el-input v-model="form.phone" maxlength="64" data-testid="hotel-phone" />
+            <el-input v-model="form.phone" :disabled="draftStore.loading || !draftStore.loaded" maxlength="64" data-testid="hotel-phone" />
           </label>
           <label class="field-row field-wide">
             <span>欢迎语 *</span>
             <el-input
               v-model="form.welcomeMessage"
+              :disabled="draftStore.loading || !draftStore.loaded"
               maxlength="500"
               show-word-limit
               data-testid="welcome-message"
@@ -162,12 +164,13 @@ onMounted(async () => {
           </label>
           <label class="field-row field-wide">
             <span>酒店地址</span>
-            <el-input v-model="form.address" maxlength="500" data-testid="hotel-address" />
+            <el-input v-model="form.address" :disabled="draftStore.loading || !draftStore.loaded" maxlength="500" data-testid="hotel-address" />
           </label>
           <label class="field-row field-wide">
             <span>图文介绍</span>
             <el-input
               v-model="form.description"
+              :disabled="draftStore.loading || !draftStore.loaded"
               type="textarea"
               :rows="6"
               resize="vertical"
