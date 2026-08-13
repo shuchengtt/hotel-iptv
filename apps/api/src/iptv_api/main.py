@@ -18,6 +18,9 @@ from iptv_api.services.streams import StreamManager, load_current_stream_specs
 from iptv_api.services.ws_hub import WsHub
 
 
+READINESS_TIMEOUT_SECONDS = 3.0
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     media_client = MediaMtxClient()
@@ -67,13 +70,19 @@ async def health_live() -> dict[str, str]:
 async def check_dependency_readiness() -> dict[str, str]:
     dependencies = {"postgres": "down", "mediamtx": "down"}
     try:
-        async with session_factory() as session:
-            await session.execute(text("SELECT 1"))
+        async def check_postgres() -> None:
+            async with session_factory() as session:
+                await session.execute(text("SELECT 1"))
+
+        await asyncio.wait_for(check_postgres(), timeout=READINESS_TIMEOUT_SECONDS)
         dependencies["postgres"] = "up"
     except Exception:
         pass
     try:
-        await asyncio.to_thread(MediaMtxClient().list_paths)
+        await asyncio.wait_for(
+            asyncio.to_thread(MediaMtxClient().list_paths),
+            timeout=READINESS_TIMEOUT_SECONDS,
+        )
         dependencies["mediamtx"] = "up"
     except Exception:
         pass

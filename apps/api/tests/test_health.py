@@ -1,3 +1,7 @@
+import asyncio
+
+import pytest
+
 import iptv_api.main as main_module
 from fastapi.testclient import TestClient
 
@@ -44,3 +48,30 @@ def test_readiness_reports_dependency_failure() -> None:
         "status": "not_ready",
         "dependencies": {"postgres": "up", "mediamtx": "down"},
     }
+
+
+@pytest.mark.asyncio
+async def test_readiness_times_out_a_stalled_postgres_check(monkeypatch) -> None:
+    class StalledSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def execute(self, _):
+            await asyncio.sleep(60)
+
+    monkeypatch.setattr(main_module, "session_factory", lambda: StalledSession())
+    monkeypatch.setattr(main_module, "READINESS_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(
+        main_module.MediaMtxClient,
+        "list_paths",
+        lambda self: [],
+    )
+
+    dependencies = await asyncio.wait_for(
+        main_module.check_dependency_readiness(), timeout=0.5
+    )
+
+    assert dependencies == {"postgres": "down", "mediamtx": "up"}

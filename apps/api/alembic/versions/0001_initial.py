@@ -16,6 +16,21 @@ depends_on = None
 
 
 UTC_NOW = sa.text("CURRENT_TIMESTAMP")
+BOOTSTRAP_PASSWORD_PLACEHOLDERS = {
+    "replace-before-first-migration",
+    "change-me",
+    "changeme",
+    "password",
+}
+
+
+def _require_bootstrap_password(value: str | None) -> str:
+    password = (value or "").strip()
+    if not password or password.lower() in BOOTSTRAP_PASSWORD_PLACEHOLDERS:
+        raise RuntimeError(
+            "ADMIN_BOOTSTRAP_PASSWORD must be a non-placeholder value before the first migration"
+        )
+    return password
 
 
 def _id_column() -> sa.Column:
@@ -155,9 +170,9 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=UTC_NOW),
     )
 
-    bootstrap_password = os.environ.get("ADMIN_BOOTSTRAP_PASSWORD")
-    if not bootstrap_password:
-        raise RuntimeError("ADMIN_BOOTSTRAP_PASSWORD must be set before the first migration")
+    bootstrap_password = _require_bootstrap_password(
+        os.environ.get("ADMIN_BOOTSTRAP_PASSWORD")
+    )
     bootstrap_username = os.environ.get("ADMIN_BOOTSTRAP_USERNAME", "admin")
     op.bulk_insert(
         sa.table(

@@ -6,7 +6,14 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 
 from iptv_api.main import app
-from iptv_api.models import AuditLog, DraftChannel, StreamRuntime, Terminal
+from iptv_api.models import (
+    AuditLog,
+    CurrentPublishedVersion,
+    DraftChannel,
+    PublishedVersion,
+    StreamRuntime,
+    Terminal,
+)
 from iptv_api.routes.admin_runtime import (
     build_runtime_summary,
     list_runtime_logs,
@@ -98,7 +105,25 @@ async def test_runtime_streams_and_terminals_are_projected(db_session) -> None:
         select(DraftChannel).order_by(DraftChannel.number)
     )
     assert channel is not None
+    await db_session.execute(delete(CurrentPublishedVersion))
     await db_session.execute(delete(StreamRuntime).where(StreamRuntime.channel_id == channel.id))
+    published = PublishedVersion(
+        public_payload={
+            "channels": [
+                {
+                    "id": str(channel.id),
+                    "number": channel.number,
+                    "name": channel.name,
+                    "sort_order": channel.sort_order,
+                    "media_path": channel.media_path,
+                }
+            ]
+        },
+        private_source_payload_encrypted={"channels": []},
+    )
+    db_session.add(published)
+    await db_session.flush()
+    db_session.add(CurrentPublishedVersion(published_version_id=published.id))
     db_session.add(StreamRuntime(channel_id=channel.id, state="reconnecting", retry_count=2))
     terminal = Terminal(
         installation_id=f"terminal-{uuid4()}",
@@ -107,7 +132,7 @@ async def test_runtime_streams_and_terminals_are_projected(db_session) -> None:
         last_seen_at=datetime.now(UTC) - timedelta(seconds=91),
     )
     db_session.add(terminal)
-    await db_session.commit()
+    await db_session.flush()
 
     streams = await list_runtime_streams(db_session, FakeMediaMtx())
     terminals = await list_runtime_terminals(db_session)
@@ -118,9 +143,58 @@ async def test_runtime_streams_and_terminals_are_projected(db_session) -> None:
     item = next(item for item in terminals if item["device_id"] == str(terminal.id))
     assert item["online"] is False
 
-    await db_session.delete(terminal)
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_runtime_streams_use_current_published_channel_metadata(db_session) -> None:
+    channel = await db_session.scalar(select(DraftChannel).order_by(DraftChannel.number))
+    assert channel is not None
+    await db_session.execute(delete(CurrentPublishedVersion))
     await db_session.execute(delete(StreamRuntime).where(StreamRuntime.channel_id == channel.id))
-    await db_session.commit()
+    published = PublishedVersion(
+        public_payload={
+            "hotel": None,
+            "channels": [
+                {
+                    "id": str(channel.id),
+                    "number": 101,
+                    "name": "已发布频道",
+                    "slug": "published-channel",
+                    "sort_order": 1,
+                    "media_path": "/live/cctv1",
+                }
+            ],
+            "announcements": [],
+        },
+        private_source_payload_encrypted={"channels": []},
+    )
+    db_session.add(published)
+    await db_session.flush()
+    db_session.add(CurrentPublishedVersion(published_version_id=published.id))
+    db_session.add(StreamRuntime(channel_id=channel.id, state="running"))
+    channel.name = "未发布草稿名称"
+    channel.media_path = "/live/unpublished-draft"
+    await db_session.flush()
+    try:
+        streams = await list_runtime_streams(db_session, FakeMediaMtx())
+        assert streams == [
+            {
+                "channel_id": str(channel.id),
+                "number": 101,
+                "name": "已发布频道",
+                "media_path": "/live/cctv1",
+                "state": "running",
+                "retry_count": 0,
+                "last_error": None,
+                "last_started_at": None,
+                "path_ready": True,
+                "publishers": 1,
+                "readers": 1,
+            }
+        ]
+    finally:
+        await db_session.rollback()
 
 
 @pytest.mark.asyncio

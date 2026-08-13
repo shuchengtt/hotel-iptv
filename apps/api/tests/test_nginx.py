@@ -5,9 +5,12 @@ import pytest
 
 
 def test_nginx_preserves_external_host_and_upgrades_websockets() -> None:
+    workspace = os.getenv("WORKSPACE_ROOT")
     configured = os.getenv("NGINX_CONFIG_PATH")
     if configured:
         config = Path(configured)
+    elif workspace:
+        config = Path(workspace) / "infra" / "nginx" / "default.conf"
     else:
         candidates = [
             parent / "infra" / "nginx" / "default.conf"

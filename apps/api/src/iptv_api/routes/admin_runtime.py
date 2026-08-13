@@ -11,7 +11,13 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from iptv_api.dependencies import AdminSession, get_db_session, require_admin_session
-from iptv_api.models import AuditLog, DraftChannel, StreamRuntime, Terminal
+from iptv_api.models import (
+    AuditLog,
+    CurrentPublishedVersion,
+    PublishedVersion,
+    StreamRuntime,
+    Terminal,
+)
 from iptv_api.services.mediamtx import MediaMtxClient, MediaMtxError
 from iptv_api.services.terminal_config import terminal_status
 
@@ -164,22 +170,40 @@ async def list_runtime_streams(
 ) -> list[dict[str, Any]]:
     paths, sessions = await _media_state(media_client)
     path_map = {str(item.get("name", "")).lstrip("/"): item for item in paths}
-    rows = (
-        await session.execute(
-            select(DraftChannel, StreamRuntime)
-            .outerjoin(StreamRuntime, StreamRuntime.channel_id == DraftChannel.id)
-            .order_by(DraftChannel.sort_order, DraftChannel.number)
+    pointer = await session.scalar(
+        select(CurrentPublishedVersion).where(
+            CurrentPublishedVersion.singleton.is_(True)
         )
-    ).all()
+    )
+    if pointer is None:
+        return []
+    version = await session.get(PublishedVersion, pointer.published_version_id)
+    if version is None:
+        return []
+    channels = version.public_payload.get("channels", [])
+    channel_ids = [UUID(item["id"]) for item in channels]
+    runtimes = {
+        item.channel_id: item
+        for item in (
+            await session.scalars(
+                select(StreamRuntime).where(StreamRuntime.channel_id.in_(channel_ids))
+            )
+        ).all()
+    }
     result = []
-    for channel, runtime in rows:
-        path_name = channel.media_path.lstrip("/")
+    for channel in sorted(
+        channels, key=lambda item: (item.get("sort_order", 0), item.get("number", 0))
+    ):
+        channel_id = UUID(channel["id"])
+        runtime = runtimes.get(channel_id)
+        media_path = str(channel["media_path"])
+        path_name = media_path.lstrip("/")
         result.append(
             {
-                "channel_id": str(channel.id),
-                "number": channel.number,
-                "name": channel.name,
-                "media_path": channel.media_path,
+                "channel_id": str(channel_id),
+                "number": channel["number"],
+                "name": channel["name"],
+                "media_path": media_path,
                 "state": runtime.state if runtime else "disabled",
                 "retry_count": runtime.retry_count if runtime else 0,
                 "last_error": runtime.last_error if runtime else None,

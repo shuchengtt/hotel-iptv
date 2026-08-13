@@ -1,29 +1,53 @@
+import importlib.util
+import os
 from pathlib import Path
 
+import pytest
 
-ROOT = Path(__file__).resolve().parents[3]
+
+def workspace_root() -> Path:
+    configured = os.getenv("WORKSPACE_ROOT")
+    if configured:
+        root = Path(configured)
+    else:
+        root = next(
+            (
+                parent
+                for parent in Path(__file__).resolve().parents
+                if (parent / "compose.yaml").is_file()
+            ),
+            None,
+        )
+    if root is None or not (root / "compose.yaml").is_file():
+        pytest.skip("workspace files are not packaged in the API image")
+    return root
 
 
 def test_windows_lifecycle_scripts_preserve_volumes_and_probe_services() -> None:
-    dev = (ROOT / "scripts/dev.ps1").read_text(encoding="utf-8")
-    stop = (ROOT / "scripts/stop.ps1").read_text(encoding="utf-8")
-    status = (ROOT / "scripts/status.ps1").read_text(encoding="utf-8")
+    root = workspace_root()
+    dev = (root / "scripts/dev.ps1").read_text(encoding="utf-8")
+    stop = (root / "scripts/stop.ps1").read_text(encoding="utf-8")
+    status = (root / "scripts/status.ps1").read_text(encoding="utf-8")
     assert "docker info" in dev
     assert ".env.example" in dev and "alembic upgrade head" in dev
     assert "docker compose stop" in stop
     assert " down" not in stop
     assert "8080" in status and "8554" in status
+    assert "Read-Host" in dev and "-AsSecureString" in dev
+    assert "ADMIN_BOOTSTRAP_PASSWORD" in dev and "finally" in dev
 
 
 def test_api_image_tolerates_slow_dependency_downloads() -> None:
-    dockerfile = (ROOT / "apps/api/Dockerfile").read_text(encoding="utf-8")
+    root = workspace_root()
+    dockerfile = (root / "apps/api/Dockerfile").read_text(encoding="utf-8")
     assert "--timeout 120" in dockerfile and "--retries 5" in dockerfile
 
 
 def test_rtsp_load_test_uses_real_processes_and_mediamtx_api() -> None:
-    compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-    launcher = (ROOT / "scripts/load-test-rtsp.ps1").read_text(encoding="utf-8")
-    worker = (ROOT / "scripts/rtsp_load_test.py").read_text(encoding="utf-8")
+    root = workspace_root()
+    compose = (root / "compose.yaml").read_text(encoding="utf-8")
+    launcher = (root / "scripts/load-test-rtsp.ps1").read_text(encoding="utf-8")
+    worker = (root / "scripts/rtsp_load_test.py").read_text(encoding="utf-8")
     assert "ReaderCount" in launcher and "DurationSeconds" in launcher
     assert "rtsp-load-test" in launcher and "--no-deps" in launcher
     assert "-rtsp_transport" in worker and "tcp" in worker
@@ -36,3 +60,36 @@ def test_rtsp_load_test_uses_real_processes_and_mediamtx_api() -> None:
     assert "hold_started" in worker and "supplemental" in worker
     assert "rtsp-load-test:" in compose
     assert "disable: true" in compose
+
+
+def test_bootstrap_password_is_not_committed_and_placeholders_are_rejected() -> None:
+    root = workspace_root()
+    env_example = (root / ".env.example").read_text(encoding="utf-8")
+    assert "ADMIN_BOOTSTRAP_PASSWORD=\n" in env_example.replace("\r\n", "\n")
+
+    migration_path = root / "apps/api/alembic/versions/0001_initial.py"
+    spec = importlib.util.spec_from_file_location("initial_migration", migration_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for password in ("", "replace-before-first-migration"):
+        with pytest.raises(RuntimeError):
+            module._require_bootstrap_password(password)
+
+
+def test_rtsp_load_test_uses_unique_paths_and_waits_for_cleanup() -> None:
+    root = workspace_root()
+    worker_path = root / "scripts/rtsp_load_test.py"
+    spec = importlib.util.spec_from_file_location("rtsp_load_test", worker_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    first = module.new_path_name()
+    second = module.new_path_name()
+    assert first.startswith("loadtest/") and first != second
+    sessions = [
+        {"id": "ours", "path": first, "state": "read"},
+        {"id": "external", "path": "loadtest/external", "state": "read"},
+    ]
+    assert [item["id"] for item in module.matching_sessions(sessions, first)] == ["ours"]
