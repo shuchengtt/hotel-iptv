@@ -16,12 +16,18 @@ class RecordingConnection:
 @pytest.mark.asyncio
 async def test_broadcast_times_out_and_removes_stalled_connection() -> None:
     class StalledConnection:
+        def __init__(self) -> None:
+            self.closed = False
+
         async def send_json(self, payload) -> None:
             await asyncio.Event().wait()
 
+        async def close(self) -> None:
+            self.closed = True
+
     stalled = StalledConnection()
     healthy = RecordingConnection()
-    hub = WsHub(send_timeout_seconds=0.01)
+    hub = WsHub(send_timeout_seconds=0.01, close_timeout_seconds=0.01)
     await hub.add(stalled)
     await hub.add(healthy)
 
@@ -34,6 +40,27 @@ async def test_broadcast_times_out_and_removes_stalled_connection() -> None:
         {"type": "config_published", "version": 1},
         {"type": "config_published", "version": 2},
     ]
+    assert stalled.closed is True
+
+
+@pytest.mark.asyncio
+async def test_broadcast_bounds_close_of_failed_connection() -> None:
+    class UnclosableConnection:
+        async def send_json(self, payload) -> None:
+            raise RuntimeError("send failed")
+
+        async def close(self) -> None:
+            await asyncio.Event().wait()
+
+    connection = UnclosableConnection()
+    hub = WsHub(send_timeout_seconds=0.01, close_timeout_seconds=0.01)
+    await hub.add(connection)
+
+    await asyncio.wait_for(
+        hub.broadcast({"type": "config_published", "version": 1}), timeout=0.2
+    )
+
+    assert hub.connection_count == 0
 
 
 @pytest.mark.asyncio

@@ -6,18 +6,22 @@ from typing import Any, Protocol
 class JsonConnection(Protocol):
     async def send_json(self, payload: Mapping[str, Any]) -> None: ...
 
+    async def close(self) -> None: ...
+
 
 class WsHub:
     def __init__(
         self,
         *,
         send_timeout_seconds: float = 5.0,
+        close_timeout_seconds: float = 2.0,
         receive_timeout_seconds: float = 90.0,
     ) -> None:
         self._connections: set[JsonConnection] = set()
         self._lock = asyncio.Lock()
         self._broadcast_lock = asyncio.Lock()
         self._send_timeout_seconds = send_timeout_seconds
+        self._close_timeout_seconds = close_timeout_seconds
         self.receive_timeout_seconds = receive_timeout_seconds
         self._latest_config_version = 0
 
@@ -66,8 +70,22 @@ class WsHub:
                     if isinstance(result, BaseException)
                 ]
                 if failed:
+                    await asyncio.gather(
+                        *(self._close(connection) for connection in failed),
+                        return_exceptions=True,
+                    )
                     async with self._lock:
                         for connection in failed:
                             self._connections.discard(connection)
             if isinstance(version, int):
                 self._latest_config_version = version
+
+    async def _close(self, connection: JsonConnection) -> None:
+        try:
+            await asyncio.wait_for(
+                connection.close(), timeout=self._close_timeout_seconds
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return

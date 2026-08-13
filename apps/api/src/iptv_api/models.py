@@ -154,7 +154,9 @@ class Terminal(Timestamped, Base):
     ip_address: Mapped[str | None] = mapped_column(String(64))
     android_version: Mapped[str | None] = mapped_column(String(64))
     app_version: Mapped[str | None] = mapped_column(String(64))
-    current_channel_id: Mapped[UUID | None] = mapped_column(ForeignKey("draft_channels.id"))
+    current_channel_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), index=True
+    )
     configuration_version: Mapped[int | None] = mapped_column(Integer)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

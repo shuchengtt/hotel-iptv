@@ -1,16 +1,22 @@
+import asyncio
 import json
+import os
+import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import UUID, uuid4
 
+import asyncpg
 import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from iptv_api.config import Settings
 from iptv_api.dependencies import get_db_session
 from iptv_api.main import app
 from iptv_api.models import (
@@ -189,7 +195,7 @@ async def test_config_projects_only_public_fields_and_supports_etag_cache(
     response = await terminal_api.get("/api/v1/terminal/config", headers=headers)
 
     assert response.status_code == 200
-    assert response.headers["etag"] == f'"iptv-config-{version.version}"'
+    assert response.headers["etag"] == f'W/"iptv-config-{version.version}"'
     payload = response.json()
     assert payload["version"] == version.version
     assert payload["hotel"]["logo_url"] == (
@@ -220,7 +226,7 @@ async def test_config_projects_only_public_fields_and_supports_etag_cache(
     assert current.status_code == 200
     assert current.json() == {
         "version": version.version,
-        "etag": f'"iptv-config-{version.version}"',
+        "etag": f'W/"iptv-config-{version.version}"',
     }
 
 
@@ -326,6 +332,194 @@ async def test_heartbeat_rejects_channel_outside_current_configuration(
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_validates_channel_against_reported_published_version(
+    terminal_api: AsyncClient,
+    db_session: AsyncSession,
+    published_terminal_config: tuple[PublishedVersion, DraftChannel, Asset],
+) -> None:
+    current, _, _ = published_terminal_config
+    old_channel_id = uuid4()
+    old = PublishedVersion(
+        public_payload={
+            "hotel": {},
+            "channels": [{"id": str(old_channel_id), "media_path": "/live/old"}],
+            "announcements": [],
+        },
+        private_source_payload_encrypted={"channels": []},
+    )
+    db_session.add(old)
+    await db_session.commit()
+    headers = await terminal_headers(terminal_api, "old-version-heartbeat")
+
+    accepted = await terminal_api.post(
+        "/api/v1/terminal/heartbeat",
+        headers=headers,
+        json={
+            "android_version": "Android 12",
+            "app_version": "1.2.3",
+            "current_channel_id": str(old_channel_id),
+            "configuration_version": old.version,
+        },
+    )
+    unknown_version = await terminal_api.post(
+        "/api/v1/terminal/heartbeat",
+        headers=headers,
+        json={
+            "android_version": "Android 12",
+            "app_version": "1.2.3",
+            "current_channel_id": str(old_channel_id),
+            "configuration_version": current.version + old.version + 1000,
+        },
+    )
+
+    assert accepted.status_code == 200
+    assert unknown_version.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_concurrent_registration_integrity_conflict_returns_stable_device_id(
+    monkeypatch,
+) -> None:
+    installation_id = f"concurrent-{uuid4()}"
+    engine = create_async_engine(Settings().database_url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    first_selected = asyncio.Event()
+    allow_first_insert = asyncio.Event()
+    original_scalar = AsyncSession.scalar
+
+    async def synchronized_scalar(self, statement, *args, **kwargs):
+        result = await original_scalar(self, statement, *args, **kwargs)
+        if result is None and "terminals.installation_id" in str(statement):
+            if not first_selected.is_set():
+                first_selected.set()
+                await allow_first_insert.wait()
+            else:
+                allow_first_insert.set()
+        return result
+
+    monkeypatch.setattr(AsyncSession, "scalar", synchronized_scalar)
+    try:
+        async with factory() as first_session, factory() as second_session:
+            first_task = asyncio.create_task(
+                terminal_config.register_terminal(
+                    first_session,
+                    installation_id=installation_id,
+                    app_version="1.0.0",
+                    ip_address="10.0.0.1",
+                )
+            )
+            await first_selected.wait()
+            second_task = asyncio.create_task(
+                terminal_config.register_terminal(
+                    second_session,
+                    installation_id=installation_id,
+                    app_version="1.0.1",
+                    ip_address="10.0.0.2",
+                )
+            )
+            first_result, second_result = await asyncio.gather(first_task, second_task)
+    finally:
+        monkeypatch.undo()
+        async with factory() as cleanup:
+            await cleanup.execute(
+                delete(Terminal).where(Terminal.installation_id == installation_id)
+            )
+            await cleanup.commit()
+        await engine.dispose()
+
+    assert first_result[0].id == second_result[0].id
+    assert sum(token is not None for _, token in (first_result, second_result)) == 1
+
+
+@pytest.mark.asyncio
+async def test_terminal_channel_fk_migration_round_trip() -> None:
+    database_name = f"iptv_terminal_fk_{uuid4().hex}"
+    database_url = _database_url(database_name)
+    admin_connection = await asyncpg.connect(_database_url("postgres", asyncpg=True))
+    connection = None
+    try:
+        await admin_connection.execute(f'CREATE DATABASE "{database_name}"')
+        _run_alembic(database_url, "upgrade", "head")
+        _run_alembic(database_url, "upgrade", "head")
+        connection = await asyncpg.connect(_database_url(database_name, asyncpg=True))
+        constraints = await connection.fetch(
+            "SELECT conname FROM pg_constraint "
+            "WHERE conrelid = 'terminals'::regclass AND contype = 'f'"
+        )
+        assert all("current_channel_id" not in row["conname"] for row in constraints)
+        assert await connection.fetchval(
+            "SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
+            "WHERE attrelid = 'terminals'::regclass "
+            "AND attname = 'current_channel_id'"
+        ) == "uuid"
+        assert await connection.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_indexes "
+            "WHERE tablename = 'terminals' "
+            "AND indexname = 'ix_terminals_current_channel_id')"
+        ) is True
+        terminal_id = uuid4()
+        old_published_channel_id = uuid4()
+        await connection.execute(
+            "INSERT INTO terminals "
+            "(id, installation_id, token_hash, current_channel_id) VALUES ($1, $2, $3, $4)",
+            terminal_id,
+            "migration-old-published-channel",
+            "hash",
+            old_published_channel_id,
+        )
+        await connection.close()
+        connection = None
+
+        _run_alembic(database_url, "downgrade", "0004_admin_sessions")
+        connection = await asyncpg.connect(_database_url(database_name, asyncpg=True))
+        assert await connection.fetchval(
+            "SELECT current_channel_id FROM terminals WHERE id = $1", terminal_id
+        ) == old_published_channel_id
+        downgraded_fk = await connection.fetchrow(
+            "SELECT convalidated FROM pg_constraint "
+            "WHERE conrelid = 'terminals'::regclass "
+            "AND conname = 'terminals_current_channel_id_fkey'"
+        )
+        assert downgraded_fk is not None
+        assert downgraded_fk["convalidated"] is False
+        await connection.close()
+        connection = None
+        _run_alembic(database_url, "upgrade", "head")
+    finally:
+        if connection is not None:
+            await connection.close()
+        await admin_connection.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = $1 AND pid <> pg_backend_pid()",
+            database_name,
+        )
+        await admin_connection.execute(f'DROP DATABASE IF EXISTS "{database_name}"')
+        await admin_connection.close()
+
+
+def _database_url(database_name: str, *, asyncpg: bool = False) -> str:
+    driver = "postgresql://" if asyncpg else "postgresql+asyncpg://"
+    return driver + Settings().database_url.split("://", maxsplit=1)[1].rsplit(
+        "/", maxsplit=1
+    )[0] + f"/{database_name}"
+
+
+def _run_alembic(database_url: str, *arguments: str) -> None:
+    environment = os.environ | {
+        "DATABASE_URL": database_url,
+        "ADMIN_BOOTSTRAP_PASSWORD": "terminal-migration-test-password",
+    }
+    result = subprocess.run(
+        ["alembic", *arguments],
+        cwd=Path(__file__).resolve().parents[1],
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_terminal_status_marks_heartbeat_older_than_90_seconds_offline() -> None:

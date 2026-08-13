@@ -101,7 +101,8 @@ async def current_published_version(
 
 
 def config_etag(version: int) -> str:
-    return f'"iptv-config-{version}"'
+    # server_time changes on every projection; the version identifies semantic config.
+    return f'W/"iptv-config-{version}"'
 
 
 async def project_terminal_configuration(
@@ -155,11 +156,24 @@ async def update_terminal_heartbeat(
     current_channel_id: UUID | None,
     configuration_version: int | None,
 ) -> Terminal:
+    published_version: PublishedVersion | None = None
+    if configuration_version is not None:
+        published_version = await session.scalar(
+            select(PublishedVersion).where(
+                PublishedVersion.version == configuration_version
+            )
+        )
+        if published_version is None:
+            raise ValueError("上报的配置版本不存在")
+    elif current_channel_id is not None:
+        published_version = await current_published_version(session)
+
     if current_channel_id is not None:
-        current = await current_published_version(session)
         valid_ids: set[UUID] = set()
-        if current is not None and isinstance(current.public_payload, Mapping):
-            for item in _mapping_list(current.public_payload.get("channels")):
+        if published_version is not None and isinstance(
+            published_version.public_payload, Mapping
+        ):
+            for item in _mapping_list(published_version.public_payload.get("channels")):
                 value = item.get("id")
                 if not isinstance(value, str):
                     continue
