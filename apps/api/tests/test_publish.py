@@ -1,9 +1,12 @@
 import asyncio
+import threading
+import time
 from dataclasses import dataclass
 from uuid import UUID
 
 import pytest
 import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select, update
 
 from iptv_api.dependencies import session_factory
@@ -15,7 +18,7 @@ from iptv_api.models import (
     DraftChannel,
     PublishedVersion,
 )
-from iptv_api.security import encrypt_source_secret
+from iptv_api.security import decrypt_source_secret, encrypt_source_secret
 from iptv_api.services.probe import ProbeResult
 from iptv_api.services.publish import (
     PublishInProgress,
@@ -52,6 +55,8 @@ class FakeStreamManager:
         self.stopped_candidates: list[UUID] = []
         self.stopped_channels: list[UUID] = []
         self.fail_path_prefix: str | None = None
+        self.fail_stop_candidates = False
+        self.fail_restore = False
 
     async def start_candidate(self, job_id, spec) -> str:
         self.candidates.append((job_id, spec))
@@ -67,9 +72,13 @@ class FakeStreamManager:
 
     async def restore(self, specs: list) -> None:
         self.restored.append(specs)
+        if self.fail_restore:
+            raise RuntimeError("restore exploded")
 
     async def stop_candidates(self, job_id: UUID) -> None:
         self.stopped_candidates.append(job_id)
+        if self.fail_stop_candidates:
+            raise RuntimeError("cleanup exploded")
 
     async def stop(self, channel_id: UUID) -> None:
         self.stopped_channels.append(channel_id)
@@ -91,6 +100,17 @@ def test_publish_routes_are_registered() -> None:
     }
 
     assert expected <= set(app.openapi()["paths"])
+
+
+@pytest.mark.asyncio
+async def test_publish_routes_require_admin_authentication() -> None:
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        assert (await client.get("/api/v1/admin/publish/current")).status_code == 401
+        job = await client.get(f"/api/v1/admin/publish/jobs/{UUID(int=1)}")
+        assert job.status_code == 401
+        assert (await client.post("/api/v1/admin/publish")).status_code == 401
 
 
 @dataclass
@@ -239,8 +259,32 @@ async def test_publish_switches_only_after_candidate_and_production_are_ready(
     assert persisted is not None
     assert "source_url" not in str(persisted.public_payload)
     private = persisted.private_source_payload_encrypted["channels"][0]
+    assert "source_url" not in private
+    assert decrypt_source_secret(private["source_url_encrypted"]) == (
+        "rtsp://new.example/cctv1"
+    )
     assert private["source_password_encrypted"] != "new-password"
     assert "new-secret" not in str(private)
+
+
+@pytest.mark.asyncio
+async def test_publish_encrypts_url_userinfo_and_query_token(
+    db_session, publish_state
+) -> None:
+    secret_url = "rtsp://url-user:url-pass@new.example/cctv1?token=query-secret"
+    publish_state.channel.source_url = secret_url
+    service = PublishService(
+        db_session, FakeProbe(), FakeStreamManager(), FakeWsHub()
+    )
+
+    result = await service.publish(publish_state.actor_id)
+
+    persisted = await db_session.get(PublishedVersion, result.id)
+    assert persisted is not None
+    private = persisted.private_source_payload_encrypted["channels"][0]
+    assert "source_url" not in private
+    assert secret_url not in str(private)
+    assert decrypt_source_secret(private["source_url_encrypted"]) == secret_url
 
 
 @pytest.mark.asyncio
@@ -304,6 +348,198 @@ async def test_partial_production_failure_restores_previous_production(
         "rtsp://old.example/cctv1"
     ]
     assert hub.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fail_cleanup", "fail_restore", "expected_fragments"),
+    [
+        (True, False, ["candidate_cleanup", "cleanup exploded"]),
+        (False, True, ["production_restore", "restore exploded"]),
+        (
+            True,
+            True,
+            [
+                "candidate_cleanup",
+                "cleanup exploded",
+                "production_restore",
+                "restore exploded",
+            ],
+        ),
+    ],
+)
+async def test_rollback_failure_is_audited_explicitly_and_attempts_both_steps(
+    db_session,
+    publish_state,
+    fail_cleanup,
+    fail_restore,
+    expected_fragments,
+) -> None:
+    manager = FakeStreamManager()
+    manager.fail_path_prefix = "/_candidate/"
+    manager.fail_stop_candidates = fail_cleanup
+    manager.fail_restore = fail_restore
+    service = PublishService(db_session, FakeProbe(), manager, FakeWsHub())
+
+    with pytest.raises(PublishRejected) as rejected:
+        await service.publish(publish_state.actor_id)
+
+    job = await get_publish_job(db_session, rejected.value.job_id)
+    assert job is not None
+    assert job.status == "rollback_failed"
+    for fragment in expected_fragments:
+        assert fragment in job.message
+    assert manager.stopped_candidates == [rejected.value.job_id]
+    assert len(manager.restored) == 1
+
+
+@pytest.mark.asyncio
+async def test_corrupt_previous_snapshot_is_recorded_as_publish_failure(
+    db_session, publish_state
+) -> None:
+    await db_session.execute(delete(CurrentPublishedVersion))
+    corrupt = PublishedVersion(
+        public_payload={
+            "channels": [
+                {
+                    "id": str(publish_state.channel.id),
+                    "slug": "cctv1",
+                    "media_path": "/live/cctv1",
+                }
+            ]
+        },
+        private_source_payload_encrypted={
+            "channels": [
+                {
+                    "id": str(publish_state.channel.id),
+                    "slug": "cctv1",
+                    "source_type": "rtsp",
+                    "source_url_encrypted": "not-a-fernet-token",
+                    "source_username": None,
+                    "source_password_encrypted": None,
+                    "source_headers_encrypted": {},
+                }
+            ]
+        },
+    )
+    db_session.add(corrupt)
+    await db_session.flush()
+    db_session.add(CurrentPublishedVersion(published_version_id=corrupt.id))
+    await db_session.commit()
+    service = PublishService(
+        db_session, FakeProbe(), FakeStreamManager(), FakeWsHub()
+    )
+
+    with pytest.raises(PublishRejected) as rejected:
+        await service.publish(publish_state.actor_id)
+
+    job = await get_publish_job(db_session, rejected.value.job_id)
+    assert job is not None
+    assert job.status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_commit_failure_rolls_back_runtime_and_records_failure(
+    db_session, publish_state, monkeypatch
+) -> None:
+    manager = FakeStreamManager()
+    service = PublishService(db_session, FakeProbe(), manager, FakeWsHub())
+    original_commit = db_session.commit
+    attempts = 0
+
+    async def fail_first_commit() -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("commit exploded")
+        await original_commit()
+
+    monkeypatch.setattr(db_session, "commit", fail_first_commit)
+
+    with pytest.raises(PublishRejected) as rejected:
+        await service.publish(publish_state.actor_id)
+
+    current = await db_session.scalar(select(CurrentPublishedVersion))
+    assert current is not None
+    assert current.published_version_id == publish_state.old_version_id
+    assert manager.stopped_candidates == [rejected.value.job_id] * 2
+    assert len(manager.restored) == 1
+    job = await get_publish_job(db_session, rejected.value.job_id)
+    assert job is not None
+    assert job.status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_broadcast_failure_does_not_turn_committed_publish_into_error(
+    db_session, publish_state
+) -> None:
+    class BrokenHub:
+        async def broadcast(self, event: dict) -> None:
+            raise RuntimeError("broadcast exploded")
+
+    service = PublishService(
+        db_session, FakeProbe(), FakeStreamManager(), BrokenHub()
+    )
+
+    result = await service.publish(publish_state.actor_id)
+
+    current = await db_session.scalar(select(CurrentPublishedVersion))
+    assert current is not None
+    assert current.published_version_id == result.id
+
+
+@pytest.mark.asyncio
+async def test_probe_and_ready_stages_run_channels_concurrently(
+    db_session, publish_state
+) -> None:
+    second = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv2")
+    )
+    assert second is not None
+    second.enabled = True
+    second.source_type = "rtsp"
+    second.source_url = "rtsp://new.example/cctv2"
+
+    class ConcurrentProbe(FakeProbe):
+        def __init__(self) -> None:
+            super().__init__()
+            self.active = 0
+            self.max_active = 0
+            self.lock = threading.Lock()
+
+        def probe(self, source) -> ProbeResult:
+            with self.lock:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+            time.sleep(0.05)
+            with self.lock:
+                self.active -= 1
+            return super().probe(source)
+
+    class ConcurrentManager(FakeStreamManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self.active_by_stage = {"candidate": 0, "production": 0}
+            self.max_by_stage = {"candidate": 0, "production": 0}
+
+        async def wait_ready(self, path: str, timeout_seconds: int) -> None:
+            stage = "candidate" if path.startswith("/_candidate/") else "production"
+            self.active_by_stage[stage] += 1
+            self.max_by_stage[stage] = max(
+                self.max_by_stage[stage], self.active_by_stage[stage]
+            )
+            await asyncio.sleep(0.05)
+            self.active_by_stage[stage] -= 1
+            await super().wait_ready(path, timeout_seconds)
+
+    probe = ConcurrentProbe()
+    manager = ConcurrentManager()
+    service = PublishService(db_session, probe, manager, FakeWsHub())
+
+    await service.publish(publish_state.actor_id)
+
+    assert probe.max_active >= 2
+    assert manager.max_by_stage == {"candidate": 2, "production": 2}
 
 
 @pytest.mark.asyncio

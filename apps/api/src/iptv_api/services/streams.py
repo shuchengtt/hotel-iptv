@@ -403,7 +403,7 @@ async def load_current_stream_specs(session: AsyncSession) -> list[StreamSpec]:
                 channel_id=channel_id,
                 slug=_required_text(private, "slug"),
                 source_type=cast(SourceType, source_type),
-                source_url=_required_text(private, "source_url"),
+                source_url=_source_url(private),
                 source_headers={
                     str(key): decrypt_source_secret(str(value))
                     for key, value in header_values.items()
@@ -445,6 +445,15 @@ def _optional_text(value: object) -> str | None:
     if not isinstance(value, str):
         raise ValueError("已发布直播配置字段格式无效")
     return value
+
+
+def _source_url(payload: Mapping[str, object]) -> str:
+    encrypted = payload.get("source_url_encrypted")
+    if encrypted is not None:
+        if not isinstance(encrypted, str) or not encrypted:
+            raise ValueError("已发布直播源地址格式无效")
+        return decrypt_source_secret(encrypted)
+    return _required_text(payload, "source_url")
 
 
 def _safe_start_error(exc: Exception) -> str:

@@ -475,7 +475,9 @@ async def test_load_current_stream_specs_decrypts_private_snapshot(db_session) -
                     "id": str(channel.id),
                     "slug": "cctv1",
                     "source_type": "rtsp",
-                    "source_url": "rtsp://upstream.example/live",
+                    "source_url_encrypted": encrypt_source_secret(
+                        "rtsp://url-user:url-pass@upstream.example/live?token=secret"
+                    ),
                     "source_username": "viewer",
                     "source_password_encrypted": encrypt_source_secret("password"),
                     "source_headers_encrypted": {
@@ -497,13 +499,56 @@ async def test_load_current_stream_specs_decrypts_private_snapshot(db_session) -
             channel_id=channel.id,
             slug="cctv1",
             source_type="rtsp",
-            source_url="rtsp://upstream.example/live",
+            source_url="rtsp://url-user:url-pass@upstream.example/live?token=secret",
             source_headers={"X-Hotel": "demo"},
             source_username="viewer",
             source_password="password",
             output_path="/live/cctv1",
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_load_current_stream_specs_accepts_legacy_plaintext_url(
+    db_session,
+) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv1")
+    )
+    assert channel is not None
+    await db_session.execute(delete(CurrentPublishedVersion))
+    version = PublishedVersion(
+        public_payload={
+            "channels": [
+                {
+                    "id": str(channel.id),
+                    "slug": "cctv1",
+                    "media_path": "/live/cctv1",
+                }
+            ]
+        },
+        private_source_payload_encrypted={
+            "channels": [
+                {
+                    "id": str(channel.id),
+                    "slug": "cctv1",
+                    "source_type": "rtsp",
+                    "source_url": "rtsp://legacy.example/live",
+                    "source_username": None,
+                    "source_password_encrypted": None,
+                    "source_headers_encrypted": {},
+                }
+            ]
+        },
+    )
+    db_session.add(version)
+    await db_session.flush()
+    db_session.add(CurrentPublishedVersion(published_version_id=version.id))
+    await db_session.flush()
+
+    specs = await load_current_stream_specs(db_session)
+
+    assert specs[0].source_url == "rtsp://legacy.example/live"
 
 
 async def _eventually(predicate, attempts: int = 100) -> None:

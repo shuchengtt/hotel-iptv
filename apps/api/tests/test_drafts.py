@@ -27,6 +27,7 @@ from iptv_api.models import (
     StreamRuntime,
 )
 from iptv_api.schemas import build_published_snapshot
+from iptv_api.security import decrypt_source_secret
 
 
 @pytest.fixture
@@ -378,7 +379,11 @@ async def test_snapshot_excludes_private_source_data(db_session) -> None:
     assert "source_url" not in public_payload
     assert "private-cctv1" not in public_payload
     assert "encrypted-password" not in public_payload
-    assert "private-cctv1" in private_payload
+    assert "private-cctv1" not in private_payload
+    private_channel = snapshot.private_source_payload["channels"][0]
+    assert decrypt_source_secret(private_channel["source_url_encrypted"]) == (
+        "rtsp://upstream.example/private-cctv1"
+    )
     assert "encrypted-password" in private_payload
 
 

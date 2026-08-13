@@ -78,10 +78,12 @@ class PublishService:
             await self._session.rollback()
             raise PublishInProgress()
 
-        previous = await self._current_version()
-        old_specs = _stream_specs(previous) if previous is not None else []
+        old_specs: list[StreamSpec] = []
+        runtime_started = False
         candidate: PublishedVersion | None = None
         try:
+            previous = await self._current_version()
+            old_specs = _stream_specs(previous) if previous is not None else []
             snapshot = await self._session.run_sync(build_published_snapshot)
             candidate = PublishedVersion(
                 public_payload=snapshot.public_payload,
@@ -95,19 +97,31 @@ class PublishService:
             changed_specs = _changed_specs(old_specs, new_specs)
             removed_ids = _removed_channel_ids(old_specs, new_specs)
 
-            candidate_paths = [
-                await self._stream_manager.start_candidate(job_id, spec)
-                for spec in changed_specs
-            ]
-            for path in candidate_paths:
-                await self._stream_manager.wait_ready(path, READY_TIMEOUT_SECONDS)
-
-            for spec in changed_specs:
-                await self._stream_manager.activate(spec)
-            for spec in changed_specs:
-                await self._stream_manager.wait_ready(
-                    spec.output_path, READY_TIMEOUT_SECONDS
+            runtime_started = bool(changed_specs)
+            candidate_paths = await asyncio.gather(
+                *(
+                    self._stream_manager.start_candidate(job_id, spec)
+                    for spec in changed_specs
                 )
+            )
+            await asyncio.gather(
+                *(
+                    self._stream_manager.wait_ready(path, READY_TIMEOUT_SECONDS)
+                    for path in candidate_paths
+                )
+            )
+
+            await asyncio.gather(
+                *(self._stream_manager.activate(spec) for spec in changed_specs)
+            )
+            await asyncio.gather(
+                *(
+                    self._stream_manager.wait_ready(
+                        spec.output_path, READY_TIMEOUT_SECONDS
+                    )
+                    for spec in changed_specs
+                )
+            )
 
             await self._set_current(candidate)
             self._record_job(
@@ -124,19 +138,33 @@ class PublishService:
             await self._finalize_runtime(job_id, removed_ids)
             await self._session.commit()
         except asyncio.CancelledError:
-            await self._rollback_runtime(job_id, old_specs)
+            await self._rollback_runtime(
+                job_id, old_specs, restore_production=runtime_started
+            )
             await self._session.rollback()
             raise
         except Exception as exc:
             message = _safe_failure_message(exc)
-            await self._rollback_runtime(job_id, old_specs)
+            rollback_errors = await self._rollback_runtime(
+                job_id, old_specs, restore_production=runtime_started
+            )
+            status = "failed"
+            if rollback_errors:
+                status = "rollback_failed"
+                message = _with_rollback_errors(message, rollback_errors)
             await self._session.rollback()
-            await self._record_failure(job_id, actor_id, message)
+            await self._record_failure(job_id, actor_id, status, message)
             raise PublishRejected(message, job_id) from exc
 
         assert candidate is not None
         event = {"type": "config_published", "version": candidate.version}
-        await self._ws_hub.broadcast(event)
+        try:
+            await self._ws_hub.broadcast(event)
+        except Exception:
+            logger.exception(
+                "Failed to broadcast committed published configuration",
+                extra={"version": candidate.version},
+            )
         return PublishedVersionRead(
             id=candidate.id,
             version=candidate.version,
@@ -162,8 +190,13 @@ class PublishService:
         return await self._session.get(PublishedVersion, pointer.published_version_id)
 
     async def _probe_all(self, candidate: PublishedVersion) -> None:
-        for source in _source_credentials(candidate):
-            result = await asyncio.to_thread(self._source_probe.probe, source)
+        results = await asyncio.gather(
+            *(
+                asyncio.to_thread(self._source_probe.probe, source)
+                for source in _source_credentials(candidate)
+            )
+        )
+        for result in results:
             if not result.compatible:
                 raise PublishError("直播源编码不兼容，仅支持 H.264/H.265 视频和 AAC 音频")
 
@@ -200,14 +233,14 @@ class PublishService:
         )
 
     async def _record_failure(
-        self, job_id: UUID, actor_id: UUID, message: str
+        self, job_id: UUID, actor_id: UUID, status: str, message: str
     ) -> None:
         self._record_job(
             job_id,
             actor_id,
             action="发布失败",
             level="error",
-            details={"status": "failed", "version": None, "message": message},
+            details={"status": status, "version": None, "message": message},
         )
         try:
             await self._session.commit()
@@ -216,16 +249,25 @@ class PublishService:
             logger.exception("Failed to persist publish failure audit")
 
     async def _rollback_runtime(
-        self, job_id: UUID, old_specs: list[StreamSpec]
-    ) -> None:
+        self,
+        job_id: UUID,
+        old_specs: list[StreamSpec],
+        *,
+        restore_production: bool,
+    ) -> list[tuple[str, Exception]]:
+        errors: list[tuple[str, Exception]] = []
         try:
             await self._stream_manager.stop_candidates(job_id)
-        except Exception:
+        except Exception as exc:
+            errors.append(("candidate_cleanup", exc))
             logger.exception("Failed to stop candidate streams during rollback")
-        try:
-            await self._stream_manager.restore(old_specs)
-        except Exception:
-            logger.exception("Failed to restore production streams during rollback")
+        if restore_production:
+            try:
+                await self._stream_manager.restore(old_specs)
+            except Exception as exc:
+                errors.append(("production_restore", exc))
+                logger.exception("Failed to restore production streams during rollback")
+        return errors
 
     async def _finalize_runtime(
         self, job_id: UUID, removed_ids: set[UUID]
@@ -286,7 +328,7 @@ def _stream_specs(version: PublishedVersion) -> list[StreamSpec]:
                 channel_id=channel_id,
                 slug=_required_text(private, "slug"),
                 source_type=cast(SourceType, source_type),
-                source_url=_required_text(private, "source_url"),
+                source_url=_source_url(private),
                 source_headers={
                     str(key): decrypt_source_secret(str(value))
                     for key, value in encrypted_headers.items()
@@ -315,7 +357,7 @@ def _source_credentials(version: PublishedVersion) -> list[SourceCredentials]:
         credentials.append(
             SourceCredentials(
                 source_type=cast(SourceType, source_type),
-                source_url=_required_text(private, "source_url"),
+                source_url=_source_url(private),
                 source_username=_optional_text(private.get("source_username")),
                 source_password_encrypted=_optional_text(
                     private.get("source_password_encrypted")
@@ -379,6 +421,28 @@ def _optional_text(value: object) -> str | None:
     if not isinstance(value, str):
         raise PublishError("发布快照中的可选文本字段无效")
     return value
+
+
+def _source_url(payload: Mapping[str, object]) -> str:
+    encrypted = payload.get("source_url_encrypted")
+    if encrypted is not None:
+        if not isinstance(encrypted, str) or not encrypted:
+            raise PublishError("发布快照中的直播源地址格式无效")
+        try:
+            return decrypt_source_secret(encrypted)
+        except ValueError as exc:
+            raise PublishError("发布快照中的直播源地址无法解密") from exc
+    return _required_text(payload, "source_url")
+
+
+def _with_rollback_errors(
+    message: str, errors: list[tuple[str, Exception]]
+) -> str:
+    details = "; ".join(
+        f"{operation}: {type(exc).__name__}: {exc}"
+        for operation, exc in errors
+    )
+    return f"{message}; rollback_failed: {details}"
 
 
 def _safe_failure_message(exc: Exception) -> str:

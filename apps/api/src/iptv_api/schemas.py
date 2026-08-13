@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from iptv_api.models import DraftAnnouncement, DraftChannel, DraftHotel
+from iptv_api.security import encrypt_source_secret
 
 
 class PublishedSnapshot(BaseModel):
@@ -69,7 +70,7 @@ def build_published_snapshot(session: Session) -> PublishedSnapshot:
                 "id": str(channel.id),
                 "slug": channel.slug,
                 "source_type": channel.source_type,
-                "source_url": channel.source_url,
+                "source_url_encrypted": encrypt_source_secret(channel.source_url),
                 "source_username": channel.source_username,
                 "source_password_encrypted": channel.source_password_encrypted,
                 "source_headers_encrypted": channel.source_headers_encrypted,
