@@ -10,7 +10,7 @@ import asyncpg
 import pytest
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -495,6 +495,8 @@ async def test_published_version_cannot_be_deleted(db_session) -> None:
 async def test_current_version_pointer_promotes_atomically_without_mutating_snapshot(
     db_session,
 ) -> None:
+    await db_session.execute(delete(CurrentPublishedVersion))
+
     first = PublishedVersion(
         public_payload={"hotel": {"welcome_message": "版本一"}},
         private_source_payload_encrypted={"channels": []},
