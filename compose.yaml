@@ -1,0 +1,84 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-iptv}
+      POSTGRES_USER: ${POSTGRES_USER:-iptv}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-iptv-local-password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - backend
+
+  mediamtx:
+    image: bluenviron/mediamtx:1.17.1
+    volumes:
+      - ./infra/mediamtx/mediamtx.yml:/mediamtx.yml:ro
+    ports:
+      - "8554:8554/tcp"
+    healthcheck:
+      test: ["CMD", "/mediamtx", "--version"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - backend
+      - edge
+
+  api:
+    build:
+      context: ./apps/api
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-iptv}:${POSTGRES_PASSWORD:-iptv-local-password}@postgres:5432/${POSTGRES_DB:-iptv}
+      SECRET_KEY: ${SECRET_KEY:-change-me-for-local-development}
+      SOURCE_ENCRYPTION_KEY: ${SOURCE_ENCRYPTION_KEY:-9A8jwQfpBthp8_FTYtTeY2U72qgpPFQszuumMo7Sehs=}
+      PUBLIC_RTSP_HOST: ${PUBLIC_RTSP_HOST:-localhost}
+      PUBLIC_RTSP_PORT: ${PUBLIC_RTSP_PORT:-8554}
+      MEDIAMTX_API_URL: http://mediamtx:9997
+      ASSETS_DIR: /data/assets
+    volumes:
+      - assets_data:/data/assets
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mediamtx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - backend
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./infra/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - backend
+      - edge
+
+networks:
+  backend:
+    internal: true
+  edge:
+
+volumes:
+  postgres_data:
+  assets_data:
