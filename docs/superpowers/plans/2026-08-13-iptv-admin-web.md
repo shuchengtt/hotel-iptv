@@ -247,27 +247,27 @@ git commit -m "前端：实现频道草稿与信号源检测"
 - Create: `apps/admin-web/src/views/AnnouncementsView.vue`
 - Test: `apps/admin-web/src/views/AnnouncementsView.spec.ts`
 
-- [ ] **Step 1: Write failing announcement tests**
+- [x] **Step 1: Write failing announcement tests**
 
 Cover create, edit, disable and delete; require title, body, start time and end time; reject `endsAt <= startsAt`; show current status as `未开始`, `展示中`, `已结束` or `已停用`.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `pnpm --dir apps/admin-web vitest run src/views/AnnouncementsView.spec.ts`
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implement list and editor dialog**
+- [x] **Step 3: Implement list and editor dialog**
 
 Use a sortable table and a single editor dialog. Save ISO-8601 values with the browser's explicit offset and show dates in Asia/Shanghai local time.
 
-- [ ] **Step 4: Verify announcement behavior**
+- [x] **Step 4: Verify announcement behavior**
 
 Run: `pnpm --dir apps/admin-web vitest run src/views/AnnouncementsView.spec.ts`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit announcement management**
+- [x] **Step 5: Commit announcement management**
 
 ```powershell
 git add apps/admin-web/src/views/AnnouncementsView.vue apps/admin-web/src/views/AnnouncementsView.spec.ts
