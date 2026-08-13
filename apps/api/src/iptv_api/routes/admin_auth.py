@@ -2,20 +2,22 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from iptv_api.config import Settings
 from iptv_api.dependencies import (
     AdminSession,
     get_db_session,
     require_admin_session,
     require_csrf,
 )
-from iptv_api.models import Admin
+from iptv_api.models import Admin, AdminSessionRecord
 from iptv_api.security import (
     SESSION_COOKIE_NAME,
     SESSION_MAX_AGE_SECONDS,
     create_session_token,
+    hash_session_token,
     hash_password,
     verify_password,
 )
@@ -41,6 +43,16 @@ def _session_response(admin: Admin, csrf_token: str) -> dict[str, str]:
         "username": admin.username,
         "csrf_token": csrf_token,
     }
+
+
+def _delete_session_cookie(response: Response) -> None:
+    response.delete_cookie(
+        SESSION_COOKIE_NAME,
+        path="/api/v1/admin",
+        httponly=True,
+        samesite="lax",
+        secure=Settings().session_cookie_secure,
+    )
 
 
 @router.post("/login")
@@ -93,15 +105,22 @@ async def login(
         actor_admin_id=admin.id,
         details={"ip_address": client_ip},
     )
-    await db.commit()
     token, csrf_token = create_session_token(admin.id, admin.password_hash)
+    db.add(
+        AdminSessionRecord(
+            admin_id=admin.id,
+            token_hash=hash_session_token(token),
+            expires_at=now + timedelta(seconds=SESSION_MAX_AGE_SECONDS),
+        )
+    )
+    await db.commit()
     response.set_cookie(
         SESSION_COOKIE_NAME,
         token,
         max_age=SESSION_MAX_AGE_SECONDS,
         httponly=True,
         samesite="lax",
-        secure=False,
+        secure=Settings().session_cookie_secure,
         path="/api/v1/admin",
     )
     return _session_response(admin, csrf_token)
@@ -117,9 +136,12 @@ async def current_session(
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(
     response: Response,
-    _: AdminSession = Depends(require_csrf),
+    admin_session: AdminSession = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
 ) -> None:
-    response.delete_cookie(SESSION_COOKIE_NAME, path="/api/v1/admin")
+    admin_session.record.revoked_at = datetime.now(UTC)
+    await db.commit()
+    _delete_session_cookie(response)
 
 
 @router.post("/password", status_code=status.HTTP_204_NO_CONTENT)
@@ -135,6 +157,14 @@ async def change_password(
             status_code=status.HTTP_400_BAD_REQUEST, detail="当前密码错误"
         )
     admin.password_hash = hash_password(payload.new_password)
+    await db.execute(
+        update(AdminSessionRecord)
+        .where(
+            AdminSessionRecord.admin_id == admin.id,
+            AdminSessionRecord.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC))
+    )
     record_audit(db, "admin.password.changed", actor_admin_id=admin.id)
     await db.commit()
-    response.delete_cookie(SESSION_COOKIE_NAME, path="/api/v1/admin")
+    _delete_session_cookie(response)

@@ -239,3 +239,167 @@ Exact output (`exit code 0`, wall time `12.5 seconds`):
 ```
 
 The warning is an upstream Starlette/FastAPI test-client deprecation notice. It did not fail the suite and did not expose a Task 3 business-behavior bug.
+
+## Fix Round 1/5: Session Revocation and Cookie Security
+
+Status: `DONE`
+
+### Findings Addressed
+
+1. Logout now revokes the exact server-side administrator session before deleting the browser cookie. Replaying a captured cookie immediately returns 401.
+2. Password change revokes every active server-side session for the administrator and retains the signed-cookie password-hash binding, so all prior sessions fail even if a revocation row were unavailable.
+3. The database stores only `SHA-256(session_cookie)`, administrator ID, expiry and revocation timestamps. Raw signed session cookies and CSRF tokens are not persisted.
+4. `SESSION_COOKIE_SECURE` is an explicit boolean setting. It defaults to `false` for the approved Windows 11/Docker Desktop HTTP demo and is documented as mandatory `true` when HTTPS is enabled. Login issuance and cookie deletion both use the setting. `HttpOnly`, `SameSite=Lax`, path scoping, signed expiry and CSRF checks remain in place.
+
+### RED Evidence
+
+Command:
+
+```powershell
+docker compose run --rm --volume "${apiPath}:/app" api pytest tests/test_auth.py -q
+```
+
+Exact result before implementation (`exit code 1`):
+
+```text
+..F......F                                                               [100%]
+FAILED tests/test_auth.py::test_login_cookie_secure_attribute_follows_setting[true-True]
+E       AssertionError: assert ('secure' in {'httponly', 'max-age=28800', 'path=/api/v1/admin', 'samesite=lax'}) is True
+FAILED tests/test_auth.py::test_logout_revokes_a_captured_cookie
+E       assert 200 == 401
+2 failed, 8 passed in 4.03s
+```
+
+Hash-only persistence RED command:
+
+```powershell
+docker compose run --rm --volume "${apiPath}:/app" api pytest tests/test_auth.py::test_login_persists_only_a_hash_of_the_session_cookie -q
+```
+
+Exact result before login persistence was wired (`exit code 1`):
+
+```text
+FAILED tests/test_auth.py::test_login_persists_only_a_hash_of_the_session_cookie
+E       assert 0 == 1
+1 failed in 1.12s
+```
+
+The two-client password-change test already returned 401 for both copied cookies through password-hash binding. It was strengthened after GREEN to additionally assert that both persisted session rows receive `revoked_at`.
+
+### Migration
+
+Command:
+
+```powershell
+docker compose run --rm --volume "${apiPath}:/app" api alembic upgrade head
+```
+
+Exact migration output (`exit code 0`):
+
+```text
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade 0003_current_version_pointer -> 0004_admin_sessions, Add revocable administrator sessions.
+```
+
+Migration `0004_admin_sessions` adds `admin_sessions` with a unique 64-character token hash, administrator foreign key/index, expiry, revocation and creation timestamps.
+
+### GREEN Evidence
+
+Authentication coverage:
+
+```powershell
+docker compose run --rm --volume "${apiPath}:/app" api pytest tests/test_auth.py -q
+```
+
+Exact result:
+
+```text
+...........                                                              [100%]
+11 passed in 4.27s
+```
+
+Complete Task 3 focused suite:
+
+```powershell
+docker compose run --rm --volume "${apiPath}:/app" api pytest tests/test_auth.py tests/test_drafts.py -q
+```
+
+Exact result:
+
+```text
+..................................                                       [100%]
+34 passed in 12.20s
+```
+
+Strengthened bulk-revocation test:
+
+```powershell
+docker compose run --rm --volume "${apiPath}:/app" api pytest tests/test_auth.py::test_password_change_invalidates_all_captured_sessions -q
+```
+
+Exact result:
+
+```text
+.                                                                        [100%]
+1 passed in 1.22s
+```
+
+### Packaged Verification
+
+The first package build attempt failed at the external package-index boundary before application build because pip temporarily returned no distribution for the unchanged valid requirement `cryptography>=44,<46`. The prior packaged image reported `cryptography 45.0.7`. An identical retry resolved and installed `cryptography-45.0.7`; no dependency or source workaround was applied.
+
+Successful retry command:
+
+```powershell
+docker compose --progress plain build api
+```
+
+Exact completion (`exit code 0`, wall time `260.8 seconds`):
+
+```text
+#17 241.2 Successfully built iptv-api
+#17 245.1 Successfully installed ... cryptography-45.0.7 ... iptv-api-0.1.0 ...
+#17 DONE 251.9s
+#18 exporting manifest list sha256:89aad6f2797053c080b8f58b757e2db97b784cd064d443e0f4bfd569642c146b 0.0s done
+#18 naming to docker.io/library/iptv-implementation-api:latest done
+#18 DONE 4.9s
+#19 DONE 0.0s
+ Image iptv-implementation-api Building
+ Image iptv-implementation-api Built
+```
+
+Full no-mount packaged suite:
+
+```powershell
+docker compose run --rm api pytest -q
+```
+
+Exact result (`exit code 0`, wall time `14.8 seconds`):
+
+```text
+....................................                                     [100%]
+=============================== warnings summary ===============================
+../usr/local/lib/python3.12/site-packages/fastapi/testclient.py:1
+  /usr/local/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+36 passed, 1 warning in 11.11s
+```
+
+### Files Changed in Round 1
+
+```text
+.env.example
+compose.yaml
+apps/api/alembic/versions/0004_admin_sessions.py
+apps/api/src/iptv_api/config.py
+apps/api/src/iptv_api/dependencies.py
+apps/api/src/iptv_api/models.py
+apps/api/src/iptv_api/routes/admin_auth.py
+apps/api/src/iptv_api/security.py
+apps/api/tests/test_auth.py
+```
+
+No publication, probing, streaming runtime, terminal, asset or draft business behavior was changed. The deferred minor concerning tracked `.superpowers` content remains intentionally untouched for final cleanup.

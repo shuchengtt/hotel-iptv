@@ -36,6 +36,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-iptv}:${POSTGRES_PASSWORD:-iptv-local-password}@postgres:5432/${POSTGRES_DB:-iptv}
       SECRET_KEY: ${SECRET_KEY:-change-me-for-local-development}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
       SOURCE_ENCRYPTION_KEY: ${SOURCE_ENCRYPTION_KEY:-9A8jwQfpBthp8_FTYtTeY2U72qgpPFQszuumMo7Sehs=}
       PUBLIC_RTSP_HOST: ${PUBLIC_RTSP_HOST:-localhost}
       PUBLIC_RTSP_PORT: ${PUBLIC_RTSP_PORT:-8554}

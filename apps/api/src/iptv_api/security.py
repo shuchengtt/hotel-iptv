@@ -98,6 +98,10 @@ def session_matches_password(payload: dict[str, Any], password_hash: str) -> boo
     )
 
 
+def hash_session_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def mask_source_url(value: str) -> str:
     if not value:
         return value
