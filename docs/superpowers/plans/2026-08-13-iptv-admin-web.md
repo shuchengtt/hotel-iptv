@@ -146,27 +146,27 @@ git commit -m "前端：搭建IPTV管理端登录与导航"
 - Create: `apps/admin-web/src/stores/draft.ts`
 - Test: `apps/admin-web/src/stores/draft.spec.ts`
 
-- [ ] **Step 1: Write failing draft-store tests**
+- [x] **Step 1: Write failing draft-store tests**
 
 Test initial loading from `/api/v1/admin/draft`, mutation of each section, `dirtySections`, and reset to the latest server draft. Verify that source URLs remain in memory and are never persisted in `localStorage`.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `pnpm --dir apps/admin-web vitest run src/stores/draft.spec.ts`
 
 Expected: FAIL because the contracts and store are absent.
 
-- [ ] **Step 3: Implement API and store**
+- [x] **Step 3: Implement API and store**
 
 Expose typed methods for hotel, channels, announcements, assets, probe, publish, runtime status, terminals and history. Normalize backend snake_case at the API boundary and keep components camelCase-only.
 
-- [ ] **Step 4: Verify behavior**
+- [x] **Step 4: Verify behavior**
 
 Run: `pnpm --dir apps/admin-web vitest run src/stores/draft.spec.ts && pnpm --dir apps/admin-web exec vue-tsc --noEmit`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit draft infrastructure**
+- [x] **Step 5: Commit draft infrastructure**
 
 ```powershell
 git add apps/admin-web/src/types apps/admin-web/src/api apps/admin-web/src/stores
