@@ -131,13 +131,14 @@ def wait_for_cleanup(path_name: str, timeout: float = CLEANUP_TIMEOUT_SECONDS) -
 
 def run(reader_count: int, duration: int, startup_timeout: int, max_supplemental_readers: int) -> int:
     path_name = new_path_name()
-    publisher = start(publisher_command(path_name))
+    publisher: subprocess.Popen | None = None
     readers: list[subprocess.Popen] = []
     observed_ids: set[str] = set()
     peak = 0
     reached_at: float | None = None
     result: dict = {"path": path_name, "acceptance_met": False}
     try:
+        publisher = start(publisher_command(path_name))
         wait_for_publisher(publisher, startup_timeout, path_name)
         for _ in range(reader_count):
             readers.append(start(reader_command(path_name)))
@@ -185,10 +186,14 @@ def run(reader_count: int, duration: int, startup_timeout: int, max_supplemental
             "estimated_bandwidth_mbps": peak * 4,
             "acceptance_met": peak >= reader_count and reached_at is not None,
         })
+    except Exception as exc:
+        result["acceptance_met"] = False
+        result["error"] = str(exc)
     finally:
         for process in readers:
             stop(process)
-        stop(publisher)
+        if publisher is not None:
+            stop(publisher)
     try:
         wait_for_cleanup(path_name)
         result["cleanup_confirmed"] = True

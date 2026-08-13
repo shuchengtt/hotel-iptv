@@ -93,3 +93,36 @@ def test_rtsp_load_test_uses_unique_paths_and_waits_for_cleanup() -> None:
         {"id": "external", "path": "loadtest/external", "state": "read"},
     ]
     assert [item["id"] for item in module.matching_sessions(sessions, first)] == ["ours"]
+
+
+def test_rtsp_load_test_confirms_cleanup_after_startup_failure(monkeypatch) -> None:
+    root = workspace_root()
+    worker_path = root / "scripts/rtsp_load_test.py"
+    spec = importlib.util.spec_from_file_location("rtsp_load_test_failure", worker_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class FakeProcess:
+        pass
+
+    process = FakeProcess()
+    stopped = []
+    cleanup_paths = []
+    monkeypatch.setattr(module, "new_path_name", lambda: "loadtest/failure-case")
+    monkeypatch.setattr(module, "start", lambda _: process)
+    monkeypatch.setattr(
+        module,
+        "wait_for_publisher",
+        lambda *_: (_ for _ in ()).throw(RuntimeError("publisher failed")),
+    )
+    monkeypatch.setattr(module, "stop", lambda item: stopped.append(item))
+    monkeypatch.setattr(
+        module, "wait_for_cleanup", lambda path: cleanup_paths.append(path)
+    )
+
+    exit_code = module.run(1, 1, 5, 0)
+
+    assert exit_code == 1
+    assert stopped == [process]
+    assert cleanup_paths == ["loadtest/failure-case"]
