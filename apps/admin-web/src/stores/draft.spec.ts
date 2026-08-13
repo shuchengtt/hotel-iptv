@@ -149,4 +149,37 @@ describe('draft store', () => {
     expect(store.hotel?.name).toBe('已保存草稿名称')
     expect(store.dirtySections).toEqual(['hotel'])
   })
+
+  it('deduplicates concurrent draft loads', async () => {
+    let resolveHotel!: (value: HotelDraft) => void
+    api.getHotel.mockReturnValue(new Promise((resolve) => {
+      resolveHotel = resolve
+    }))
+    const store = useDraftStore()
+
+    const first = store.loadDraft()
+    const second = store.loadDraft()
+    resolveHotel(structuredClone(hotel))
+    await Promise.all([first, second])
+
+    expect(api.getHotel).toHaveBeenCalledOnce()
+    expect(api.listChannels).toHaveBeenCalledOnce()
+    expect(store.loaded).toBe(true)
+  })
+
+  it('does not promote unrelated local channel edits into the server snapshot', async () => {
+    const secondChannel = { ...channel, id: 'channel-2', number: 2, name: 'CCTV-2 财经' }
+    api.listChannels.mockResolvedValue([structuredClone(channel), structuredClone(secondChannel)])
+    api.updateChannel.mockResolvedValue({ ...channel, name: '已保存频道名称' })
+    const store = useDraftStore()
+    await store.loadDraft()
+
+    store.upsertChannel({ ...store.channels[1]!, name: '另一频道未保存修改' })
+    await store.saveChannel(channel.id, { name: '已保存频道名称' })
+    store.resetToServerDraft()
+
+    expect(store.channels[0]?.name).toBe('已保存频道名称')
+    expect(store.channels[1]?.name).toBe('CCTV-2 财经')
+    expect(store.dirtySections).toEqual(['channels'])
+  })
 })

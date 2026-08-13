@@ -24,6 +24,14 @@ function same(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
+function upsertById<T extends { id: string }>(items: T[], value: T): T[] {
+  const next = clone(items)
+  const index = next.findIndex((item) => item.id === value.id)
+  if (index === -1) next.push(clone(value))
+  else next[index] = clone(value)
+  return next
+}
+
 export const useDraftStore = defineStore('draft', () => {
   const hotel = ref<HotelDraft | null>(null)
   const channels = ref<ChannelDraft[]>([])
@@ -33,6 +41,7 @@ export const useDraftStore = defineStore('draft', () => {
   const loaded = ref(false)
   const savedDirtySections = ref<DraftSection[]>([])
   let serverDraft: DraftSnapshot | null = null
+  let loadPromise: Promise<void> | null = null
 
   const dirtySections = computed<DraftSection[]>(() => {
     if (serverDraft === null || hotel.value === null) return []
@@ -64,28 +73,34 @@ export const useDraftStore = defineStore('draft', () => {
     assets.value = value.assets
   }
 
-  async function loadDraft(): Promise<void> {
+  function loadDraft(): Promise<void> {
+    if (loadPromise !== null) return loadPromise
+
     loading.value = true
-    try {
-      const [serverHotel, serverChannels, serverAnnouncements, serverAssets] = await Promise.all([
-        adminApi.getHotel(),
-        adminApi.listChannels(),
-        adminApi.listAnnouncements(),
-        adminApi.listAssets(),
-      ])
-      const draft: DraftSnapshot = {
-        hotel: serverHotel,
-        channels: serverChannels,
-        announcements: serverAnnouncements,
-        assets: serverAssets,
+    loadPromise = (async () => {
+      try {
+        const [serverHotel, serverChannels, serverAnnouncements, serverAssets] = await Promise.all([
+          adminApi.getHotel(),
+          adminApi.listChannels(),
+          adminApi.listAnnouncements(),
+          adminApi.listAssets(),
+        ])
+        const draft: DraftSnapshot = {
+          hotel: serverHotel,
+          channels: serverChannels,
+          announcements: serverAnnouncements,
+          assets: serverAssets,
+        }
+        serverDraft = clone(draft)
+        savedDirtySections.value = []
+        applyDraft(draft)
+        loaded.value = true
+      } finally {
+        loading.value = false
+        loadPromise = null
       }
-      serverDraft = clone(draft)
-      savedDirtySections.value = []
-      applyDraft(draft)
-      loaded.value = true
-    } finally {
-      loading.value = false
-    }
+    })()
+    return loadPromise
   }
 
   function markSaved(section: DraftSection): void {
@@ -121,7 +136,7 @@ export const useDraftStore = defineStore('draft', () => {
   async function createChannel(value: ChannelCreate): Promise<ChannelDraft> {
     const saved = await adminApi.createChannel(value)
     upsertChannel(saved)
-    if (serverDraft !== null) serverDraft.channels = clone(channels.value)
+    if (serverDraft !== null) serverDraft.channels = upsertById(serverDraft.channels, saved)
     markSaved('channels')
     return saved
   }
@@ -129,7 +144,7 @@ export const useDraftStore = defineStore('draft', () => {
   async function saveChannel(channelId: string, patch: ChannelPatch): Promise<ChannelDraft> {
     const saved = await adminApi.updateChannel(channelId, patch)
     upsertChannel(saved)
-    if (serverDraft !== null) serverDraft.channels = clone(channels.value)
+    if (serverDraft !== null) serverDraft.channels = upsertById(serverDraft.channels, saved)
     markSaved('channels')
     return saved
   }
@@ -137,14 +152,18 @@ export const useDraftStore = defineStore('draft', () => {
   async function deleteChannel(channelId: string): Promise<void> {
     await adminApi.deleteChannel(channelId)
     channels.value = channels.value.filter((item) => item.id !== channelId)
-    if (serverDraft !== null) serverDraft.channels = clone(channels.value)
+    if (serverDraft !== null) {
+      serverDraft.channels = serverDraft.channels.filter((item) => item.id !== channelId)
+    }
     markSaved('channels')
   }
 
   async function createAnnouncement(value: AnnouncementCreate): Promise<AnnouncementDraft> {
     const saved = await adminApi.createAnnouncement(value)
     upsertAnnouncement(saved)
-    if (serverDraft !== null) serverDraft.announcements = clone(announcements.value)
+    if (serverDraft !== null) {
+      serverDraft.announcements = upsertById(serverDraft.announcements, saved)
+    }
     markSaved('announcements')
     return saved
   }
@@ -155,7 +174,9 @@ export const useDraftStore = defineStore('draft', () => {
   ): Promise<AnnouncementDraft> {
     const saved = await adminApi.updateAnnouncement(announcementId, patch)
     upsertAnnouncement(saved)
-    if (serverDraft !== null) serverDraft.announcements = clone(announcements.value)
+    if (serverDraft !== null) {
+      serverDraft.announcements = upsertById(serverDraft.announcements, saved)
+    }
     markSaved('announcements')
     return saved
   }
@@ -163,7 +184,11 @@ export const useDraftStore = defineStore('draft', () => {
   async function deleteAnnouncement(announcementId: string): Promise<void> {
     await adminApi.deleteAnnouncement(announcementId)
     announcements.value = announcements.value.filter((item) => item.id !== announcementId)
-    if (serverDraft !== null) serverDraft.announcements = clone(announcements.value)
+    if (serverDraft !== null) {
+      serverDraft.announcements = serverDraft.announcements.filter(
+        (item) => item.id !== announcementId,
+      )
+    }
     markSaved('announcements')
   }
 

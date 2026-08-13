@@ -264,4 +264,16 @@ describe('adminApi 发布、运行状态、终端和历史契约', () => {
       { id: 'publish-1', actorAdminId: 'admin-1', status: 'succeeded', version: 2, message: '配置发布成功', createdAt: 'now' },
     ])
   })
+
+  it('API 方法解构调用时不依赖 this 绑定', async () => {
+    httpMock.patch.mockResolvedValue({ data: hotelApi })
+    httpMock.get.mockResolvedValue({ data: { items: [], next_cursor: null } })
+    const { updateHotelDraft, listPublishHistory } = adminApi
+
+    await updateHotelDraft({ name: '解构调用' })
+    await listPublishHistory()
+
+    expect(httpMock.patch).toHaveBeenCalledWith('/draft/hotel', { name: '解构调用' })
+    expect(httpMock.get).toHaveBeenCalledWith('/runtime/logs', { params: { limit: 200 } })
+  })
 })

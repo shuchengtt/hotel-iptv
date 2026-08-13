@@ -336,6 +336,28 @@ async function listAnnouncements(): Promise<AnnouncementDraft[]> {
   return data.map(mapAnnouncement)
 }
 
+async function updateHotel(value: HotelDraftPatch): Promise<HotelDraft> {
+  const { data } = await http.patch<HotelApi>('/draft/hotel', hotelPatch(value))
+  return mapHotel(data)
+}
+
+async function listRuntimeLogs(filters: RuntimeLogFilters = {}): Promise<RuntimeLogPage> {
+  const params = compact({
+    cursor: filters.cursor,
+    limit: filters.limit,
+    level: filters.level,
+    channel_id: filters.channelId,
+    terminal_id: filters.terminalId,
+    starts_at: filters.startsAt,
+    ends_at: filters.endsAt,
+  })
+  const { data } = await http.get<{ items: RuntimeLogApi[]; next_cursor: string | null }>(
+    '/runtime/logs',
+    { params },
+  )
+  return { items: data.items.map(mapRuntimeLog), nextCursor: data.next_cursor }
+}
+
 export const adminApi = {
   async getDraft(): Promise<DraftSnapshot> {
     const [hotel, channels, announcements] = await Promise.all([
@@ -350,14 +372,10 @@ export const adminApi = {
   getHotelDraft,
   listChannels,
   listAnnouncements,
-
-  async updateHotel(value: HotelDraftPatch): Promise<HotelDraft> {
-    const { data } = await http.patch<HotelApi>('/draft/hotel', hotelPatch(value))
-    return mapHotel(data)
-  },
+  updateHotel,
 
   async updateHotelDraft(value: HotelDraftPatch): Promise<HotelDraft> {
-    return this.updateHotel(value)
+    return updateHotel(value)
   },
 
   async getChannel(channelId: string): Promise<ChannelDraft> {
@@ -519,25 +537,10 @@ export const adminApi = {
     }))
   },
 
-  async listRuntimeLogs(filters: RuntimeLogFilters = {}): Promise<RuntimeLogPage> {
-    const params = compact({
-      cursor: filters.cursor,
-      limit: filters.limit,
-      level: filters.level,
-      channel_id: filters.channelId,
-      terminal_id: filters.terminalId,
-      starts_at: filters.startsAt,
-      ends_at: filters.endsAt,
-    })
-    const { data } = await http.get<{ items: RuntimeLogApi[]; next_cursor: string | null }>(
-      '/runtime/logs',
-      { params },
-    )
-    return { items: data.items.map(mapRuntimeLog), nextCursor: data.next_cursor }
-  },
+  listRuntimeLogs,
 
   async listPublishHistory(): Promise<PublishHistoryEntry[]> {
-    const page = await this.listRuntimeLogs({ limit: 200 })
+    const page = await listRuntimeLogs({ limit: 200 })
     return page.items
       .filter((item) => item.action === '发布成功' || item.action === '发布失败')
       .map((item) => ({
