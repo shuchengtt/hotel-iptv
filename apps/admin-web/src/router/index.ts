@@ -10,6 +10,7 @@ import { useAuthStore } from '@/stores/auth'
 import LoginView from '@/views/LoginView.vue'
 import PlaceholderView from '@/views/PlaceholderView.vue'
 import HotelView from '@/views/HotelView.vue'
+import ChannelsView from '@/views/ChannelsView.vue'
 
 const protectedPages = [
   { path: 'dashboard', name: 'dashboard', title: '运行概览' },
@@ -23,6 +24,7 @@ const protectedPages = [
 
 const pageComponents = {
   hotel: HotelView,
+  channels: ChannelsView,
 } as const
 
 export function createAppRouter(

@@ -1,0 +1,278 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ArrowDown, ArrowUp, Edit, Upload } from '@element-plus/icons-vue'
+
+import { adminApi } from '@/api/admin'
+import PageHeader from '@/components/PageHeader.vue'
+import StreamStateBadge from '@/components/StreamStateBadge.vue'
+import { useDraftStore } from '@/stores/draft'
+import type { ChannelDraft, ChannelPatch, ProbeResult, RuntimeStream, SourceType } from '@/types/contracts'
+
+const draftStore = useDraftStore()
+const runtimeStreams = ref<RuntimeStream[]>([])
+const drawerOpen = ref(false)
+const saving = ref(false)
+const probing = ref(false)
+const uploading = ref(false)
+const activeOriginal = ref<ChannelDraft | null>(null)
+const probeResult = ref<ProbeResult | null>(null)
+const message = ref('')
+const form = reactive<ChannelDraft>({
+  id: '', number: 1, name: '', slug: '', logoAssetId: null, sortOrder: 0,
+  enabled: false, sourceType: 'rtsp', sourceUrl: '', sourceUsername: null,
+  sourcePassword: null, sourceHeaders: {}, mediaPath: '',
+})
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+const sortedChannels = computed(() => [...draftStore.channels].sort(
+  (left, right) => left.sortOrder - right.sortOrder || left.number - right.number,
+))
+
+function runtime(channelId: string): RuntimeStream | undefined {
+  return runtimeStreams.value.find((item) => item.channelId === channelId)
+}
+
+function logoUrl(channel: ChannelDraft): string | null {
+  if (!channel.logoAssetId) return null
+  return draftStore.assets.find((item) => item.id === channel.logoAssetId)?.contentUrl ?? null
+}
+
+function edit(channel: ChannelDraft): void {
+  activeOriginal.value = clone(channel)
+  Object.assign(form, clone(channel))
+  probeResult.value = null
+  message.value = ''
+  drawerOpen.value = true
+}
+
+function validate(): string {
+  if (!form.name.trim()) return '请输入频道名称'
+  if (!form.slug.trim()) return '请输入频道标识'
+  if (draftStore.channels.some((item) => item.id !== form.id && item.number === form.number)) {
+    return '频道号不能重复'
+  }
+  if (form.sourceUrl && !sourceMatches(form.sourceType, form.sourceUrl)) {
+    return '信号源地址与所选类型不匹配'
+  }
+  return ''
+}
+
+function sourceMatches(type: SourceType, value: string): boolean {
+  if (value.includes('********')) return true
+  if (type === 'rtsp') return /^rtsp:\/\//i.test(value)
+  if (type === 'hls') return /^https?:\/\/.*\.m3u8(?:[?#].*)?$/i.test(value)
+  return /^https?:\/\//i.test(value)
+}
+
+function changedPatch(original: ChannelDraft, current: ChannelDraft): ChannelPatch {
+  const patch: ChannelPatch = {}
+  const fields: (keyof ChannelPatch)[] = [
+    'number', 'name', 'slug', 'logoAssetId', 'sortOrder', 'enabled', 'sourceType',
+    'sourceUrl', 'sourceUsername', 'sourcePassword', 'sourceHeaders',
+  ]
+  for (const field of fields) {
+    if (JSON.stringify(original[field]) !== JSON.stringify(current[field])) {
+      Object.assign(patch, { [field]: clone(current[field]) })
+    }
+  }
+  return patch
+}
+
+async function save(): Promise<void> {
+  const validation = validate()
+  message.value = validation
+  if (validation || !activeOriginal.value) return
+  const patch = changedPatch(activeOriginal.value, form)
+  if (Object.keys(patch).length === 0) {
+    drawerOpen.value = false
+    return
+  }
+  saving.value = true
+  try {
+    await draftStore.saveChannel(form.id, patch)
+    drawerOpen.value = false
+  } catch (error) {
+    message.value = safeErrorMessage(error)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function probe(): Promise<void> {
+  probing.value = true
+  probeResult.value = null
+  message.value = ''
+  try {
+    probeResult.value = await adminApi.probeChannel(form.id)
+  } catch (error) {
+    message.value = safeErrorMessage(error)
+  } finally {
+    probing.value = false
+  }
+}
+
+function safeErrorMessage(error: unknown): string {
+  const candidate = error as { response?: { data?: { detail?: unknown } }; message?: string }
+  const detail = candidate.response?.data?.detail
+  const raw = typeof detail === 'string'
+    ? detail
+    : typeof candidate.message === 'string' ? candidate.message : '操作失败，请检查配置后重试'
+  return raw
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1********@')
+    .replace(/([?&][^=\s&]+)=([^&\s]+)/g, '$1=********')
+}
+
+async function toggle(channel: ChannelDraft): Promise<void> {
+  await draftStore.saveChannel(channel.id, { enabled: !channel.enabled })
+}
+
+async function move(channel: ChannelDraft, direction: -1 | 1): Promise<void> {
+  const index = sortedChannels.value.findIndex((item) => item.id === channel.id)
+  const target = sortedChannels.value[index + direction]
+  if (!target) return
+  const sourceOrder = channel.sortOrder
+  await Promise.all([
+    draftStore.saveChannel(channel.id, { sortOrder: target.sortOrder }),
+    draftStore.saveChannel(target.id, { sortOrder: sourceOrder }),
+  ])
+}
+
+async function uploadLogo(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    message.value = '仅支持 JPG、PNG 或 WebP 图片'
+    return
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    message.value = '图片不能超过 5 MB'
+    return
+  }
+  uploading.value = true
+  try {
+    const asset = await adminApi.uploadAsset(file)
+    draftStore.assets.push(asset)
+    form.logoAssetId = asset.id
+  } finally {
+    uploading.value = false
+  }
+}
+
+onMounted(async () => {
+  if (!draftStore.loaded) await draftStore.loadDraft()
+  try {
+    runtimeStreams.value = await adminApi.listRuntimeStreams()
+  } catch {
+    runtimeStreams.value = []
+  }
+})
+</script>
+
+<template>
+  <div class="channels-page">
+    <PageHeader title="频道管理" description="维护本地常驻拉流频道与信号源草稿。" />
+
+    <section class="data-panel" v-loading="draftStore.loading">
+      <div class="channel-table" role="table" aria-label="频道列表">
+        <div class="channel-table-head" role="row">
+          <span>排序</span><span>频道号</span><span>频道</span><span>源类型</span>
+          <span>状态</span><span>观看会话</span><span>启用</span><span>操作</span>
+        </div>
+        <div
+          v-for="(channel, index) in sortedChannels"
+          :key="channel.id"
+          class="channel-table-row"
+          role="row"
+          :data-testid="`channel-row-${channel.id}`"
+        >
+          <span class="reorder-actions">
+            <button
+              type="button"
+              class="icon-command"
+              :disabled="index === 0"
+              :data-testid="`move-up-${channel.id}`"
+              title="上移频道"
+              @click="move(channel, -1)"
+            ><el-icon><ArrowUp /></el-icon></button>
+            <button
+              type="button"
+              class="icon-command"
+              :disabled="index === sortedChannels.length - 1"
+              :data-testid="`move-down-${channel.id}`"
+              title="下移频道"
+              @click="move(channel, 1)"
+            ><el-icon><ArrowDown /></el-icon></button>
+          </span>
+          <strong>{{ channel.number }}</strong>
+          <span class="channel-name-cell">
+            <img v-if="logoUrl(channel)" :src="logoUrl(channel)!" :alt="`${channel.name} 台标`" />
+            <span>{{ channel.name }}<small>{{ channel.mediaPath }}</small></span>
+          </span>
+          <span>{{ channel.sourceType === 'http_stream' ? 'HTTP' : channel.sourceType.toUpperCase() }}</span>
+          <StreamStateBadge :state="runtime(channel.id)?.state ?? 'disabled'" :ready="runtime(channel.id)?.pathReady" />
+          <span>{{ runtime(channel.id)?.readers ?? 0 }}</span>
+          <button
+            type="button"
+            class="state-toggle"
+            :class="{ active: channel.enabled }"
+            :aria-pressed="channel.enabled"
+            :data-testid="`toggle-${channel.id}`"
+            @click="toggle(channel)"
+          >{{ channel.enabled ? '已启用' : '已停用' }}</button>
+          <button
+            type="button"
+            class="icon-command edit-command"
+            :data-testid="`edit-${channel.id}`"
+            title="编辑频道"
+            @click="edit(channel)"
+          ><el-icon><Edit /></el-icon></button>
+        </div>
+      </div>
+    </section>
+
+    <el-drawer v-model="drawerOpen" title="编辑频道草稿" size="520px" :teleported="false">
+      <div class="channel-editor">
+        <div v-if="message" class="form-notice error-notice channel-message" role="alert">{{ message }}</div>
+        <div class="compact-grid">
+          <label class="field-row"><span>频道号</span><el-input-number v-model="form.number" :min="1" :max="999" controls-position="right" data-testid="channel-number" /></label>
+          <label class="field-row"><span>频道名称</span><el-input v-model="form.name" maxlength="255" data-testid="channel-name" /></label>
+          <label class="field-row"><span>频道标识</span><el-input v-model="form.slug" maxlength="128" /></label>
+          <label class="field-row"><span>信号源类型</span>
+            <el-select v-model="form.sourceType"><el-option label="RTSP" value="rtsp" /><el-option label="HLS" value="hls" /><el-option label="HTTP 连续流" value="http_stream" /></el-select>
+          </label>
+          <label class="field-row field-wide"><span>信号源地址</span><el-input v-model="form.sourceUrl" placeholder="输入完整的新地址可替换现有信号源" /></label>
+          <label class="field-row"><span>源用户名</span><el-input v-model="form.sourceUsername" /></label>
+          <label class="field-row"><span>源密码</span><el-input v-model="form.sourcePassword" type="password" show-password /></label>
+        </div>
+
+        <div class="channel-logo-editor">
+          <span>频道台标</span>
+          <img v-if="logoUrl(form)" :src="logoUrl(form)!" alt="频道台标" />
+          <label class="small-upload" title="上传频道台标">
+            <el-icon><Upload /></el-icon><span>{{ uploading ? '上传中' : '上传台标' }}</span>
+            <input type="file" accept="image/jpeg,image/png,image/webp" :disabled="uploading" @change="uploadLogo" />
+          </label>
+        </div>
+
+        <div v-if="probeResult" class="probe-result" role="status">
+          <strong>{{ probeResult.compatible ? '信号源兼容' : '信号源不兼容' }}</strong>
+          <span>{{ probeResult.videoCodec ?? '-' }} / {{ probeResult.audioCodec ?? '-' }}</span>
+          <span>{{ probeResult.width ?? '-' }} × {{ probeResult.height ?? '-' }}</span>
+          <span>{{ probeResult.bitrateBps ? `${(probeResult.bitrateBps / 1_000_000).toFixed(1)} Mbps` : '-' }}</span>
+        </div>
+      </div>
+      <template #footer>
+        <div class="drawer-actions">
+          <el-button :loading="probing" data-testid="probe-channel" @click="probe">检测信号源</el-button>
+          <el-button @click="drawerOpen = false">取消</el-button>
+          <el-button type="primary" :loading="saving" data-testid="save-channel" @click="save">保存草稿</el-button>
+        </div>
+      </template>
+    </el-drawer>
+  </div>
+</template>

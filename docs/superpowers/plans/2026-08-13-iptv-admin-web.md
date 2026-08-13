@@ -214,27 +214,27 @@ git commit -m "前端：实现酒店图文草稿编辑"
 - Create: `apps/admin-web/src/components/StreamStateBadge.vue`
 - Test: `apps/admin-web/src/views/ChannelsView.spec.ts`
 
-- [ ] **Step 1: Write failing channel tests**
+- [x] **Step 1: Write failing channel tests**
 
 Cover the eight seeded CCTV rows, reordering, enable toggle, source type/URL editing, source probe, logo upload and validation of unique channel numbers. Confirm the UI masks URL user-info and query secrets in any error display.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `pnpm --dir apps/admin-web vitest run src/views/ChannelsView.spec.ts`
 
 Expected: FAIL because the view does not exist.
 
-- [ ] **Step 3: Implement the channel table and editor drawer**
+- [x] **Step 3: Implement the channel table and editor drawer**
 
 Use a scan-friendly table with number, logo, name, source type, enabled state, runtime state and actions. Put detailed editing and probe results in one drawer; disable `保存草稿` until validation passes.
 
-- [ ] **Step 4: Verify channel behavior**
+- [x] **Step 4: Verify channel behavior**
 
 Run: `pnpm --dir apps/admin-web vitest run src/views/ChannelsView.spec.ts`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit channel management**
+- [x] **Step 5: Commit channel management**
 
 ```powershell
 git add apps/admin-web/src/views/ChannelsView.vue apps/admin-web/src/components/StreamStateBadge.vue apps/admin-web/src/views/ChannelsView.spec.ts
