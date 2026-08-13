@@ -141,8 +141,8 @@ private fun UnavailableScreen(reason: String, onRetry: () -> Unit, onChangeServe
         Text("暂时无法获取配置", color = Color.White, fontSize = 34.sp)
         Text(reason, color = Color(0xFFB8C0C8), fontSize = 20.sp, modifier = Modifier.padding(24.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Button(onClick = onRetry) { Text("重新连接") }
-            Button(onClick = onChangeServer) { Text("修改服务器地址") }
+            Button(onClick = onRetry, modifier = Modifier.tvFocusBorder()) { Text("重新连接") }
+            Button(onClick = onChangeServer, modifier = Modifier.tvFocusBorder()) { Text("修改服务器地址") }
         }
     }
 }

@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
@@ -37,6 +40,8 @@ fun SetupScreen(
     var url by remember { mutableStateOf(initialUrl) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var inputFocused by remember { mutableStateOf(false) }
+    val initialFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { initialFocus.requestFocus() }
 
     Column(
         modifier = Modifier
@@ -58,6 +63,7 @@ fun SetupScreen(
             textStyle = TextStyle(color = Color.White, fontSize = 22.sp),
             modifier = Modifier
                 .width(720.dp)
+                .focusRequester(initialFocus)
                 .onFocusChanged { inputFocused = it.isFocused }
                 .border(2.dp, if (inputFocused) Color.White else Color(0xFF56616B))
                 .background(Color(0xFF20262C))
@@ -68,6 +74,7 @@ fun SetupScreen(
         if (error != null) Text(error, color = Color(0xFFFFB4AB), fontSize = 18.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Button(
+                modifier = Modifier.tvFocusBorder(),
                 enabled = !connecting,
                 onClick = {
                     runCatching { ServerAddress.normalize(url) }
@@ -80,4 +87,3 @@ fun SetupScreen(
         }
     }
 }
-

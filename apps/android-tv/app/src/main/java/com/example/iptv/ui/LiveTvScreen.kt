@@ -98,7 +98,7 @@ fun LiveTvScreen(channels: List<Channel>, onBack: () -> Unit) {
                     PlaybackStatus.CONNECTING -> Text("正在连接", color = Color(0xFFE1E5E8))
                     PlaybackStatus.ERROR -> {
                         Text("信号中断", color = Color(0xFFFFB4AB))
-                        Button(onClick = controller::retry) { Text("重试") }
+                        Button(onClick = controller::retry, modifier = Modifier.tvFocusBorder()) { Text("重试") }
                     }
                     PlaybackStatus.PLAYING -> Unit
                 }
@@ -117,7 +117,10 @@ fun LiveTvScreen(channels: List<Channel>, onBack: () -> Unit) {
             ) {
                 item { Text("频道列表", color = Color.White, fontSize = 26.sp, modifier = Modifier.padding(12.dp)) }
                 items(controller.channels, key = { it.id }) { channel ->
-                    Button(onClick = { controller.select(channel.id) }, modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { controller.select(channel.id) },
+                        modifier = Modifier.fillMaxWidth().tvFocusBorder(),
+                    ) {
                         Text("${channel.number}  ${channel.name}", modifier = Modifier.fillMaxWidth())
                     }
                 }

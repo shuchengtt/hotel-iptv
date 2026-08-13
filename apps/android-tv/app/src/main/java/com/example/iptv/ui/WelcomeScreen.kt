@@ -79,7 +79,7 @@ fun WelcomeScreen(
 
 @Composable
 private fun WelcomeButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Button(onClick = onClick, modifier = modifier) {
+    Button(onClick = onClick, modifier = modifier.tvFocusBorder()) {
         Text(label, fontSize = 21.sp, modifier = Modifier.padding(8.dp))
     }
 }
