@@ -1,0 +1,401 @@
+import asyncio
+from dataclasses import replace
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import delete, select
+
+from iptv_api.models import (
+    CurrentPublishedVersion,
+    DraftChannel,
+    PublishedVersion,
+    StreamRuntime,
+)
+from iptv_api.security import encrypt_source_secret
+from iptv_api.services.streams import (
+    DatabaseRuntimeStore,
+    StreamManager,
+    StreamSpec,
+    load_current_stream_specs,
+    retry_delay,
+)
+
+
+class FakeRuntimeStore:
+    def __init__(self) -> None:
+        self.updates: list[dict] = []
+
+    async def update(self, channel_id, state, retry_count, last_error=None) -> None:
+        self.updates.append(
+            {
+                "channel_id": channel_id,
+                "state": state,
+                "retry_count": retry_count,
+                "last_error": last_error,
+            }
+        )
+
+
+class FakeProcess:
+    def __init__(self, *, return_code: int | None = None, stop_on_terminate: bool = True):
+        self.returncode = return_code
+        self.stop_on_terminate = stop_on_terminate
+        self.terminated = False
+        self.killed = False
+        self._finished = asyncio.Event()
+        if return_code is not None:
+            self._finished.set()
+
+    async def wait(self) -> int:
+        await self._finished.wait()
+        assert self.returncode is not None
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminated = True
+        if self.stop_on_terminate:
+            self.returncode = -15
+            self._finished.set()
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+        self._finished.set()
+
+
+class FakeProcessFactory:
+    def __init__(self, processes: list[FakeProcess]):
+        self.processes = processes
+        self.commands: list[tuple[str, ...]] = []
+
+    async def __call__(self, *command: str) -> FakeProcess:
+        self.commands.append(command)
+        return self.processes.pop(0)
+
+
+class FakeMediaMtx:
+    def __init__(self) -> None:
+        self.health_checks = 0
+
+    def list_paths(self) -> list[dict]:
+        self.health_checks += 1
+        return []
+
+    def path_ready(self, path: str) -> bool:
+        return True
+
+
+@pytest.fixture
+def stream_spec() -> StreamSpec:
+    return StreamSpec(
+        channel_id=uuid4(),
+        slug="cctv1",
+        source_type="rtsp",
+        source_url="rtsp://upstream.example/live",
+        source_headers={},
+        source_username=None,
+        source_password=None,
+        output_path="/live/cctv1",
+    )
+
+
+@pytest.fixture
+def stream_manager() -> StreamManager:
+    return StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=FakeRuntimeStore(),
+    )
+
+
+def test_command_uses_copy_and_tcp(stream_manager, stream_spec) -> None:
+    command = stream_manager.build_command(stream_spec, "/live/cctv1")
+
+    assert command[command.index("-c") + 1] == "copy"
+    assert command.count("-rtsp_transport") == 2
+    assert command[-1] == "rtsp://mediamtx:8554/live/cctv1"
+    assert "libx264" not in command
+    assert command[command.index("-map") + 1] == "0:v:0"
+    assert "0:a:0?" in command
+    assert command[command.index("-f") + 1] == "rtsp"
+
+
+@pytest.mark.parametrize("source_type", ["hls", "http_stream", "rtsp"])
+def test_command_supports_each_input_type(
+    stream_manager, stream_spec, source_type
+) -> None:
+    command = stream_manager.build_command(
+        replace(stream_spec, source_type=source_type), "/live/cctv1"
+    )
+
+    assert "-c" in command and command[command.index("-c") + 1] == "copy"
+    assert command[-1] == "rtsp://mediamtx:8554/live/cctv1"
+
+
+def test_command_description_redacts_source_credentials(
+    stream_manager, stream_spec
+) -> None:
+    protected = replace(
+        stream_spec,
+        source_url="https://url-user:url-pass@upstream.example/live.m3u8?token=secret",
+        source_type="hls",
+        source_username="config-user",
+        source_password="config-pass",
+        source_headers={"Authorization": "Bearer header-secret"},
+    )
+
+    description = stream_manager.describe_command(protected, protected.output_path)
+
+    assert "url-user" not in description
+    assert "url-pass" not in description
+    assert "secret" not in description
+    assert "config-user" not in description
+    assert "config-pass" not in description
+    assert "header-secret" not in description
+    assert "********" in description
+
+
+def test_command_embeds_encoded_credentials_in_input_url(
+    stream_manager, stream_spec
+) -> None:
+    protected = replace(
+        stream_spec,
+        source_username="hotel viewer",
+        source_password="p@ss/word",
+    )
+
+    command = stream_manager.build_command(protected, protected.output_path)
+
+    assert command[command.index("-i") + 1] == (
+        "rtsp://hotel%20viewer:p%40ss%2Fword@upstream.example/live"
+    )
+    assert "-user" not in command
+    assert "-password" not in command
+
+
+def test_retry_schedule_is_bounded() -> None:
+    assert retry_delay(0) == 1
+    assert retry_delay(1) == 2
+    assert retry_delay(2) == 5
+    assert retry_delay(3) == 10
+    assert retry_delay(4) == 30
+    assert retry_delay(20) == 30
+
+
+@pytest.mark.asyncio
+async def test_child_exit_reconnects_without_creating_two_live_children(
+    stream_spec,
+) -> None:
+    first = FakeProcess(return_code=7)
+    second = FakeProcess()
+    factory = FakeProcessFactory([first, second])
+    store = FakeRuntimeStore()
+    delays: list[float] = []
+
+    async def immediate_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        process_factory=factory,
+        sleep=immediate_sleep,
+    )
+
+    await manager.activate(stream_spec)
+    await _eventually(lambda: len(factory.commands) == 2)
+
+    assert delays == [1]
+    assert [item["state"] for item in store.updates[:5]] == [
+        "starting",
+        "running",
+        "reconnecting",
+        "starting",
+        "running",
+    ]
+    assert store.updates[2]["retry_count"] == 1
+    assert first.returncode == 7
+    assert second.returncode is None
+
+    await manager.stop(stream_spec.channel_id)
+    assert second.terminated is True
+
+
+@pytest.mark.asyncio
+async def test_same_job_can_run_one_candidate_per_channel(stream_spec) -> None:
+    job_id = uuid4()
+    second_spec = replace(stream_spec, channel_id=uuid4(), slug="cctv2")
+    first_process = FakeProcess()
+    second_process = FakeProcess()
+    factory = FakeProcessFactory([first_process, second_process])
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=FakeRuntimeStore(),
+        process_factory=factory,
+    )
+
+    try:
+        first_path = await manager.start_candidate(job_id, stream_spec)
+        second_path = await manager.start_candidate(job_id, second_spec)
+        await _eventually(lambda: len(factory.commands) == 2)
+
+        assert first_path == f"/_candidate/{job_id}/cctv1"
+        assert second_path == f"/_candidate/{job_id}/cctv2"
+        assert first_process.returncode is None
+        assert second_process.returncode is None
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_failed_channel_does_not_cancel_running_sibling(stream_spec) -> None:
+    healthy_spec = replace(stream_spec, channel_id=uuid4(), slug="cctv2")
+    healthy_process = FakeProcess()
+    retry_gate = asyncio.Event()
+
+    async def factory(*command: str) -> FakeProcess:
+        if "rtsp://upstream.example/live" in command:
+            raise OSError("cannot spawn")
+        return healthy_process
+
+    async def blocked_sleep(_: float) -> None:
+        await retry_gate.wait()
+
+    store = FakeRuntimeStore()
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        process_factory=factory,
+        sleep=blocked_sleep,
+    )
+
+    await manager.activate(stream_spec)
+    await manager.activate(
+        replace(healthy_spec, source_url="rtsp://healthy.example/live")
+    )
+    await _eventually(
+        lambda: any(
+            item["channel_id"] == healthy_spec.channel_id
+            and item["state"] == "running"
+            for item in store.updates
+        )
+    )
+
+    assert healthy_process.returncode is None
+    assert any(
+        item["channel_id"] == stream_spec.channel_id and item["state"] == "error"
+        for item in store.updates
+    )
+
+    await asyncio.wait_for(manager.shutdown(), timeout=0.1)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_kills_child_that_ignores_graceful_termination(
+    stream_spec,
+) -> None:
+    process = FakeProcess(stop_on_terminate=False)
+    factory = FakeProcessFactory([process])
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=FakeRuntimeStore(),
+        process_factory=factory,
+        terminate_timeout_seconds=0.01,
+    )
+    await manager.activate(stream_spec)
+    await _eventually(lambda: len(factory.commands) == 1)
+
+    await manager.shutdown()
+
+    assert process.terminated is True
+    assert process.killed is True
+    assert process.returncode == -9
+
+
+@pytest.mark.asyncio
+async def test_database_runtime_store_persists_state(db_session) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv1")
+    )
+    assert channel is not None
+    channel_id = channel.id
+    await db_session.execute(
+        delete(StreamRuntime).where(StreamRuntime.channel_id == channel_id)
+    )
+    await db_session.commit()
+    store = DatabaseRuntimeStore()
+
+    await store.update(channel_id, "reconnecting", 3, "upstream exited with code 7")
+
+    db_session.expire_all()
+    runtime = await db_session.scalar(
+        select(StreamRuntime).where(StreamRuntime.channel_id == channel_id)
+    )
+    assert runtime is not None
+    assert runtime.state == "reconnecting"
+    assert runtime.retry_count == 3
+    assert runtime.last_error == "upstream exited with code 7"
+
+    await db_session.delete(runtime)
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_load_current_stream_specs_decrypts_private_snapshot(db_session) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv1")
+    )
+    assert channel is not None
+    await db_session.execute(delete(CurrentPublishedVersion))
+    version = PublishedVersion(
+        public_payload={
+            "channels": [
+                {
+                    "id": str(channel.id),
+                    "slug": "cctv1",
+                    "media_path": "/live/cctv1",
+                }
+            ]
+        },
+        private_source_payload_encrypted={
+            "channels": [
+                {
+                    "id": str(channel.id),
+                    "slug": "cctv1",
+                    "source_type": "rtsp",
+                    "source_url": "rtsp://upstream.example/live",
+                    "source_username": "viewer",
+                    "source_password_encrypted": encrypt_source_secret("password"),
+                    "source_headers_encrypted": {
+                        "X-Hotel": encrypt_source_secret("demo")
+                    },
+                }
+            ]
+        },
+    )
+    db_session.add(version)
+    await db_session.flush()
+    db_session.add(CurrentPublishedVersion(published_version_id=version.id))
+    await db_session.flush()
+
+    specs = await load_current_stream_specs(db_session)
+
+    assert specs == [
+        StreamSpec(
+            channel_id=channel.id,
+            slug="cctv1",
+            source_type="rtsp",
+            source_url="rtsp://upstream.example/live",
+            source_headers={"X-Hotel": "demo"},
+            source_username="viewer",
+            source_password="password",
+            output_path="/live/cctv1",
+        )
+    ]
+
+
+async def _eventually(predicate, attempts: int = 100) -> None:
+    for _ in range(attempts):
+        if predicate():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("condition was not reached")

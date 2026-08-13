@@ -1,0 +1,442 @@
+import asyncio
+import shlex
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Literal, Protocol, cast
+from urllib.parse import quote, urlsplit, urlunsplit
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from iptv_api.dependencies import session_factory as default_session_factory
+from iptv_api.models import CurrentPublishedVersion, PublishedVersion, StreamRuntime
+from iptv_api.security import MASK, decrypt_source_secret
+from iptv_api.services.mediamtx import MediaMtxClient
+
+
+SourceType = Literal["hls", "http_stream", "rtsp"]
+StreamState = Literal["disabled", "starting", "running", "reconnecting", "error"]
+ProcessFactory = Callable[..., Awaitable["ManagedProcess"]]
+Sleep = Callable[[float], Awaitable[None]]
+WorkerKey = tuple[Literal["production", "candidate"], UUID, UUID]
+
+
+@dataclass(frozen=True)
+class StreamSpec:
+    channel_id: UUID
+    slug: str
+    source_type: SourceType
+    source_url: str
+    source_headers: dict[str, str]
+    source_username: str | None
+    source_password: str | None
+    output_path: str
+
+
+class ManagedProcess(Protocol):
+    returncode: int | None
+
+    async def wait(self) -> int: ...
+
+    def terminate(self) -> None: ...
+
+    def kill(self) -> None: ...
+
+
+class RuntimeStore(Protocol):
+    async def update(
+        self,
+        channel_id: UUID,
+        state: StreamState,
+        retry_count: int,
+        last_error: str | None = None,
+    ) -> None: ...
+
+
+class DatabaseRuntimeStore:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession] = default_session_factory,
+    ) -> None:
+        self._session_factory = session_factory
+
+    async def update(
+        self,
+        channel_id: UUID,
+        state: StreamState,
+        retry_count: int,
+        last_error: str | None = None,
+    ) -> None:
+        async with self._session_factory() as session:
+            runtime = await session.scalar(
+                select(StreamRuntime).where(StreamRuntime.channel_id == channel_id)
+            )
+            if runtime is None:
+                runtime = StreamRuntime(channel_id=channel_id)
+                session.add(runtime)
+            runtime.state = state
+            runtime.retry_count = retry_count
+            runtime.last_error = last_error
+            now = datetime.now(UTC)
+            if state == "running":
+                runtime.last_started_at = now
+            if state == "disabled":
+                runtime.last_stopped_at = now
+            await session.commit()
+
+
+@dataclass
+class _Worker:
+    task: asyncio.Task[None]
+    stopping: asyncio.Event
+    process: ManagedProcess | None = None
+
+
+def retry_delay(retry_index: int) -> int:
+    schedule = (1, 2, 5, 10, 30)
+    return schedule[min(max(retry_index, 0), len(schedule) - 1)]
+
+
+async def _spawn_ffmpeg(*command: str) -> ManagedProcess:
+    return cast(
+        ManagedProcess,
+        await asyncio.create_subprocess_exec(
+            *command,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        ),
+    )
+
+
+class StreamManager:
+    def __init__(
+        self,
+        media_client: MediaMtxClient | None = None,
+        runtime_store: RuntimeStore | None = None,
+        process_factory: ProcessFactory = _spawn_ffmpeg,
+        sleep: Sleep = asyncio.sleep,
+        output_base_url: str = "rtsp://mediamtx:8554",
+        terminate_timeout_seconds: float = 5.0,
+    ) -> None:
+        self.media_client = media_client or MediaMtxClient()
+        self._runtime_store = runtime_store or DatabaseRuntimeStore()
+        self._process_factory = process_factory
+        self._sleep = sleep
+        self._output_base_url = output_base_url.rstrip("/")
+        self._terminate_timeout_seconds = terminate_timeout_seconds
+        self._workers: dict[WorkerKey, _Worker] = {}
+        self._lock = asyncio.Lock()
+
+    def build_command(self, spec: StreamSpec, output_path: str) -> list[str]:
+        command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning"]
+        if spec.source_type == "rtsp":
+            command.extend(["-rtsp_transport", "tcp"])
+        elif spec.source_type == "http_stream":
+            command.extend(
+                [
+                    "-reconnect",
+                    "1",
+                    "-reconnect_streamed",
+                    "1",
+                    "-reconnect_delay_max",
+                    "2",
+                ]
+            )
+        elif spec.source_type != "hls":
+            raise ValueError("不支持的直播源类型")
+
+        if spec.source_headers:
+            header_lines = "".join(
+                f"{key}: {value}\r\n" for key, value in spec.source_headers.items()
+            )
+            command.extend(["-headers", header_lines])
+
+        command.extend(
+            [
+                "-i",
+                _url_with_credentials(
+                    spec.source_url, spec.source_username, spec.source_password
+                ),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c",
+                "copy",
+                "-f",
+                "rtsp",
+                "-rtsp_transport",
+                "tcp",
+                self._output_url(output_path),
+            ]
+        )
+        return command
+
+    def describe_command(self, spec: StreamSpec, output_path: str) -> str:
+        redacted = self.build_command(spec, output_path)
+        for option in ("-headers",):
+            if option in redacted:
+                redacted[redacted.index(option) + 1] = MASK
+        redacted[redacted.index("-i") + 1] = f"{MASK}://source"
+        return shlex.join(redacted)
+
+    async def start_candidate(self, job_id: UUID, spec: StreamSpec) -> str:
+        path = f"/_candidate/{job_id}/{spec.slug}"
+        await self._start(
+            ("candidate", job_id, spec.channel_id),
+            spec,
+            path,
+            persist_runtime=False,
+        )
+        return path
+
+    async def wait_ready(self, path: str, timeout_seconds: int) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_seconds
+        while loop.time() < deadline:
+            if await asyncio.to_thread(self.media_client.path_ready, path):
+                return
+            await self._sleep(0.25)
+        raise TimeoutError(f"媒体路径未在 {timeout_seconds} 秒内就绪")
+
+    async def activate(self, spec: StreamSpec) -> None:
+        await self._start(
+            ("production", spec.channel_id, spec.channel_id),
+            spec,
+            spec.output_path,
+            persist_runtime=True,
+        )
+
+    async def restore(self, specs: list[StreamSpec]) -> None:
+        wanted = {spec.channel_id for spec in specs}
+        active_production = {
+            key[1] for key in self._workers if key[0] == "production"
+        }
+        for channel_id in active_production - wanted:
+            await self.stop(channel_id)
+        for spec in specs:
+            await self.activate(spec)
+
+    async def stop(self, channel_id: UUID) -> None:
+        await self._stop_worker(("production", channel_id, channel_id))
+
+    async def _stop_worker(self, key: WorkerKey) -> None:
+        async with self._lock:
+            worker = self._workers.pop(key, None)
+        if worker is None:
+            return
+        worker.stopping.set()
+        await self._stop_process(worker)
+        if not worker.task.done():
+            worker.task.cancel()
+        await asyncio.gather(worker.task, return_exceptions=True)
+
+    async def shutdown(self) -> None:
+        await asyncio.gather(
+            *(self._stop_worker(key) for key in list(self._workers))
+        )
+
+    async def _start(
+        self,
+        key: WorkerKey,
+        spec: StreamSpec,
+        output_path: str,
+        *,
+        persist_runtime: bool,
+    ) -> None:
+        await self._stop_worker(key)
+        stopping = asyncio.Event()
+        task = asyncio.create_task(
+            self._supervise(key, spec, output_path, stopping, persist_runtime),
+            name=f"ffmpeg-{spec.slug}-{key}",
+        )
+        async with self._lock:
+            self._workers[key] = _Worker(task=task, stopping=stopping)
+
+    async def _supervise(
+        self,
+        key: WorkerKey,
+        spec: StreamSpec,
+        output_path: str,
+        stopping: asyncio.Event,
+        persist_runtime: bool,
+    ) -> None:
+        retry_count = 0
+        try:
+            while not stopping.is_set():
+                await self._update(spec.channel_id, "starting", retry_count, None, persist_runtime)
+                try:
+                    process = await self._process_factory(
+                        *self.build_command(spec, output_path)
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    retry_count += 1
+                    await self._update(
+                        spec.channel_id,
+                        "error",
+                        retry_count,
+                        _safe_start_error(exc),
+                        persist_runtime,
+                    )
+                    await self._sleep(retry_delay(retry_count - 1))
+                    continue
+
+                worker = self._workers.get(key)
+                if worker is None or worker.stopping is not stopping:
+                    process.terminate()
+                    await process.wait()
+                    return
+                worker.process = process
+                await self._update(spec.channel_id, "running", retry_count, None, persist_runtime)
+                return_code = await process.wait()
+                worker.process = None
+                if stopping.is_set():
+                    break
+                retry_count += 1
+                await self._update(
+                    spec.channel_id,
+                    "reconnecting",
+                    retry_count,
+                    f"FFmpeg 进程退出，状态码 {return_code}",
+                    persist_runtime,
+                )
+                await self._sleep(retry_delay(retry_count - 1))
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if persist_runtime and stopping.is_set():
+                await self._runtime_store.update(spec.channel_id, "disabled", retry_count, None)
+
+    async def _stop_process(self, worker: _Worker) -> None:
+        process = worker.process
+        if process is None or process.returncode is not None:
+            return
+        process.terminate()
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(process.wait()), self._terminate_timeout_seconds
+            )
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+        finally:
+            worker.process = None
+
+    async def _update(
+        self,
+        channel_id: UUID,
+        state: StreamState,
+        retry_count: int,
+        last_error: str | None,
+        persist_runtime: bool,
+    ) -> None:
+        if persist_runtime:
+            await self._runtime_store.update(channel_id, state, retry_count, last_error)
+
+    def _output_url(self, path: str) -> str:
+        return f"{self._output_base_url}/{path.lstrip('/')}"
+
+
+async def load_current_stream_specs(session: AsyncSession) -> list[StreamSpec]:
+    current = await session.scalar(
+        select(CurrentPublishedVersion).where(CurrentPublishedVersion.singleton.is_(True))
+    )
+    if current is None:
+        return []
+    version = await session.get(PublishedVersion, current.published_version_id)
+    if version is None:
+        return []
+
+    public_channels = _channels_by_id(version.public_payload)
+    private_channels = version.private_source_payload_encrypted.get("channels", [])
+    if not isinstance(private_channels, list):
+        raise ValueError("已发布直播源配置格式无效")
+
+    specs: list[StreamSpec] = []
+    for private in private_channels:
+        if not isinstance(private, Mapping):
+            raise ValueError("已发布直播源配置格式无效")
+        channel_id = UUID(_required_text(private, "id"))
+        public = public_channels.get(str(channel_id))
+        if public is None:
+            continue
+        source_type = _required_text(private, "source_type")
+        if source_type not in {"hls", "http_stream", "rtsp"}:
+            raise ValueError("已发布直播源类型无效")
+        password_encrypted = private.get("source_password_encrypted")
+        header_values = private.get("source_headers_encrypted", {})
+        if not isinstance(header_values, Mapping):
+            raise ValueError("已发布直播源请求头格式无效")
+        specs.append(
+            StreamSpec(
+                channel_id=channel_id,
+                slug=_required_text(private, "slug"),
+                source_type=cast(SourceType, source_type),
+                source_url=_required_text(private, "source_url"),
+                source_headers={
+                    str(key): decrypt_source_secret(str(value))
+                    for key, value in header_values.items()
+                },
+                source_username=_optional_text(private.get("source_username")),
+                source_password=(
+                    decrypt_source_secret(str(password_encrypted))
+                    if password_encrypted
+                    else None
+                ),
+                output_path=_required_text(public, "media_path"),
+            )
+        )
+    return specs
+
+
+def _channels_by_id(payload: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
+    channels = payload.get("channels", [])
+    if not isinstance(channels, list):
+        raise ValueError("已发布频道配置格式无效")
+    result: dict[str, Mapping[str, object]] = {}
+    for channel in channels:
+        if not isinstance(channel, Mapping):
+            raise ValueError("已发布频道配置格式无效")
+        result[_required_text(channel, "id")] = channel
+    return result
+
+
+def _required_text(payload: Mapping[str, object], key: str) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError("已发布直播配置缺少必要字段")
+    return value
+
+
+def _optional_text(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("已发布直播配置字段格式无效")
+    return value
+
+
+def _safe_start_error(exc: Exception) -> str:
+    return f"FFmpeg 启动失败（{type(exc).__name__}）"
+
+
+def _url_with_credentials(
+    url: str, username: str | None, password: str | None
+) -> str:
+    if username is None and password is None:
+        return url
+    parsed = urlsplit(url)
+    hostname = parsed.hostname or ""
+    if ":" in hostname and not hostname.startswith("["):
+        hostname = f"[{hostname}]"
+    netloc = hostname if parsed.port is None else f"{hostname}:{parsed.port}"
+    userinfo = quote(username or "", safe="")
+    if password is not None:
+        userinfo = f"{userinfo}:{quote(password, safe='')}"
+    return urlunsplit(
+        (parsed.scheme, f"{userinfo}@{netloc}", parsed.path, parsed.query, parsed.fragment)
+    )
