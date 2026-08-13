@@ -108,16 +108,8 @@ def upgrade() -> None:
         sa.Column("version", sa.Integer(), sa.Identity(start=1, always=True), nullable=False),
         sa.Column("public_payload", postgresql.JSONB(), nullable=False),
         sa.Column("private_source_payload_encrypted", postgresql.JSONB(), nullable=False),
-        sa.Column("is_current", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=UTC_NOW),
         sa.UniqueConstraint("version", name="uq_published_versions_version"),
-    )
-    op.create_index(
-        "uq_published_versions_current",
-        "published_versions",
-        ["is_current"],
-        unique=True,
-        postgresql_where=sa.text("is_current"),
     )
     op.create_table(
         "terminals",
@@ -235,7 +227,6 @@ def downgrade() -> None:
     op.drop_table("audit_logs")
     op.drop_table("stream_runtimes")
     op.drop_table("terminals")
-    op.drop_index("uq_published_versions_current", table_name="published_versions")
     op.drop_table("published_versions")
     op.drop_table("draft_announcements")
     op.drop_table("draft_channels")

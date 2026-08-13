@@ -2,10 +2,16 @@ from datetime import UTC, datetime, timedelta
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from iptv_api.models import DraftAnnouncement, DraftChannel, PublishedVersion, StreamRuntime
+from iptv_api.models import (
+    CurrentPublishedVersion,
+    DraftAnnouncement,
+    DraftChannel,
+    PublishedVersion,
+    StreamRuntime,
+)
 from iptv_api.schemas import build_published_snapshot
 
 
@@ -166,3 +172,44 @@ async def test_published_version_cannot_be_deleted(db_session) -> None:
 
     with pytest.raises(DBAPIError):
         await db_session.flush()
+
+
+@pytest.mark.asyncio
+async def test_current_version_pointer_promotes_atomically_without_mutating_snapshot(
+    db_session,
+) -> None:
+    first = PublishedVersion(
+        public_payload={"hotel": {"welcome_message": "版本一"}},
+        private_source_payload_encrypted={"channels": []},
+    )
+    db_session.add(first)
+    await db_session.flush()
+    db_session.add(CurrentPublishedVersion(published_version_id=first.id))
+    await db_session.flush()
+
+    second = PublishedVersion(
+        public_payload={"hotel": {"welcome_message": "版本二"}},
+        private_source_payload_encrypted={"channels": []},
+    )
+    db_session.add(second)
+    await db_session.flush()
+    await db_session.execute(
+        update(CurrentPublishedVersion)
+        .where(CurrentPublishedVersion.singleton.is_(True))
+        .values(published_version_id=second.id)
+    )
+    await db_session.flush()
+
+    current = await db_session.scalar(
+        select(CurrentPublishedVersion).where(CurrentPublishedVersion.singleton.is_(True))
+    )
+    first_after_promotion = await db_session.get(PublishedVersion, first.id)
+    assert current is not None
+    assert current.published_version_id == second.id
+    assert first_after_promotion is not None
+    assert first_after_promotion.public_payload == {
+        "hotel": {"welcome_message": "版本一"}
+    }
+    assert (
+        await db_session.scalars(select(CurrentPublishedVersion.published_version_id))
+    ).all() == [second.id]

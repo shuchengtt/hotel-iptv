@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Identity, Index, Integer, String, Text, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Identity, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -103,14 +103,6 @@ class DraftAnnouncement(Timestamped, Base):
 
 class PublishedVersion(Base):
     __tablename__ = "published_versions"
-    __table_args__ = (
-        Index(
-            "uq_published_versions_current",
-            "is_current",
-            unique=True,
-            postgresql_where=text("is_current"),
-        ),
-    )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
     version: Mapped[int] = mapped_column(
@@ -118,9 +110,23 @@ class PublishedVersion(Base):
     )
     public_payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     private_source_payload_encrypted: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    is_current: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class CurrentPublishedVersion(Base):
+    __tablename__ = "current_published_version"
+    __table_args__ = (
+        CheckConstraint("singleton", name="ck_current_published_version_singleton"),
+    )
+
+    singleton: Mapped[bool] = mapped_column(Boolean, primary_key=True, default=True)
+    published_version_id: Mapped[UUID] = mapped_column(
+        ForeignKey("published_versions.id"), unique=True, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
 
