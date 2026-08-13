@@ -261,6 +261,42 @@ def test_mediamtx_lists_paths_and_sessions() -> None:
     assert client.list_sessions() == [{"id": "session-1"}]
 
 
+def test_mediamtx_lists_all_session_pages() -> None:
+    transport = FakeHttpTransport(
+        {
+            "http://mediamtx:9997/v3/rtspsessions/list": FakeResponse(
+                200,
+                {
+                    "itemCount": 101,
+                    "pageCount": 2,
+                    "items": [{"id": f"session-{index}"} for index in range(100)],
+                },
+            ),
+            "http://mediamtx:9997/v3/rtspsessions/list?page=1": FakeResponse(
+                200,
+                {"itemCount": 101, "pageCount": 2, "items": [{"id": "session-100"}]},
+            ),
+        }
+    )
+
+    sessions = MediaMtxClient(transport=transport).list_sessions()
+
+    assert len(sessions) == 101
+    assert sessions[-1] == {"id": "session-100"}
+
+
+def test_mediamtx_accepts_empty_zero_page_list() -> None:
+    transport = FakeHttpTransport(
+        {
+            "http://mediamtx:9997/v3/paths/list": FakeResponse(
+                200, {"itemCount": 0, "pageCount": 0, "items": []}
+            )
+        }
+    )
+
+    assert MediaMtxClient(transport=transport).list_paths() == []
+
+
 def test_mediamtx_rejects_unexpected_control_schema() -> None:
     transport = FakeHttpTransport(
         {

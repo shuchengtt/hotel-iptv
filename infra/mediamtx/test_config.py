@@ -25,6 +25,7 @@ class MediaMtxConfigTest(unittest.TestCase):
         self.assertIn("metrics: false", config)
         self.assertIn("pprof: false", config)
         self.assertIn("playback: false", config)
+        self.assertRegex(config, re.compile(r"paths:\s*all_others:\s*$", re.MULTILINE))
         self.assertNotRegex(compose, r'"?9997:9997')
 
 

@@ -31,6 +31,7 @@ services:
       - edge
 
   api:
+    image: ${IPTV_API_IMAGE:-iptv-implementation-api:latest}
     build:
       context: ./apps/api
     environment:
@@ -50,10 +51,21 @@ services:
       mediamtx:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]
       interval: 5s
       timeout: 3s
       retries: 20
+    networks:
+      - backend
+
+  rtsp-load-test:
+    image: ${IPTV_API_IMAGE:-iptv-implementation-api:latest}
+    profiles: ["tools"]
+    entrypoint: ["python", "/load-test/rtsp_load_test.py"]
+    healthcheck:
+      disable: true
+    volumes:
+      - ./scripts:/load-test:ro
     networks:
       - backend
 

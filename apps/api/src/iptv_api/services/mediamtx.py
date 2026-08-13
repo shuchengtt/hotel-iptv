@@ -79,11 +79,26 @@ class MediaMtxClient:
         return self._items("/rtspsessions/list")
 
     def _items(self, path: str) -> list[dict[str, Any]]:
-        payload = self._payload(self._get(path))
-        items = payload.get("items")
-        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-            raise MediaMtxSchemaError()
-        return items
+        result: list[dict[str, Any]] = []
+        page = 0
+        while True:
+            suffix = path if page == 0 else f"{path}?page={page}"
+            payload = self._payload(self._get(suffix))
+            items = payload.get("items")
+            page_count = payload.get("pageCount", 1)
+            if (
+                not isinstance(items, list)
+                or not all(isinstance(item, dict) for item in items)
+                or not isinstance(page_count, int)
+                or page_count < 0
+            ):
+                raise MediaMtxSchemaError()
+            result.extend(items)
+            if page_count == 0:
+                return result
+            page += 1
+            if page >= page_count:
+                return result
 
     def _get(self, path: str) -> HttpResponse:
         try:

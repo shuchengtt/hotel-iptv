@@ -16,6 +16,6 @@ COPY alembic.ini ./
 COPY alembic ./alembic
 COPY tests ./tests
 
-RUN pip install --no-cache-dir ".[test]"
+RUN pip install --no-cache-dir --timeout 120 --retries 5 ".[test]"
 
 CMD ["uvicorn", "iptv_api.main:app", "--host", "0.0.0.0", "--port", "8000"]

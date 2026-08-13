@@ -30,3 +30,6 @@ srt: false
 
 pathDefaults:
   record: false
+
+paths:
+  all_others:
