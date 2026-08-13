@@ -1,4 +1,6 @@
+import base64
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 import json
 import os
 import subprocess
@@ -6,19 +8,323 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
+from httpx import ASGITransport, AsyncClient
+from PIL import Image
 from sqlalchemy import select, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from iptv_api.config import Settings
+from iptv_api.main import app
 from iptv_api.models import (
+    Admin,
+    Asset,
     CurrentPublishedVersion,
     DraftAnnouncement,
     DraftChannel,
+    DraftHotel,
     PublishedVersion,
     StreamRuntime,
 )
 from iptv_api.schemas import build_published_snapshot
+
+
+@pytest.fixture
+async def admin_client(db_session):
+    from argon2 import PasswordHasher
+
+    admin = await db_session.scalar(select(Admin).where(Admin.username == "admin"))
+    assert admin is not None
+    admin.password_hash = PasswordHasher().hash("correct-password")
+    admin.failed_login_count = 0
+    admin.locked_until = None
+    hotel = await db_session.scalar(select(DraftHotel).order_by(DraftHotel.created_at).limit(1))
+    assert hotel is not None
+    original_hotel = {
+        "name": hotel.name,
+        "welcome_message": hotel.welcome_message,
+        "description": hotel.description,
+        "phone": hotel.phone,
+        "address": hotel.address,
+        "logo_asset_id": hotel.logo_asset_id,
+        "gallery_asset_ids": list(hotel.gallery_asset_ids),
+    }
+    channels = (await db_session.scalars(select(DraftChannel))).all()
+    original_channels = {
+        channel.id: {
+            "number": channel.number,
+            "name": channel.name,
+            "slug": channel.slug,
+            "logo_asset_id": channel.logo_asset_id,
+            "sort_order": channel.sort_order,
+            "enabled": channel.enabled,
+            "source_type": channel.source_type,
+            "source_url": channel.source_url,
+            "source_username": channel.source_username,
+            "source_password_encrypted": channel.source_password_encrypted,
+            "source_headers_encrypted": dict(channel.source_headers_encrypted),
+            "media_path": channel.media_path,
+        }
+        for channel in channels
+    }
+    original_announcement_ids = set(
+        (await db_session.scalars(select(DraftAnnouncement.id))).all()
+    )
+    original_asset_ids = set((await db_session.scalars(select(Asset.id))).all())
+    await db_session.commit()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        login = await client.post(
+            "/api/v1/admin/auth/login",
+            json={"username": "admin", "password": "correct-password"},
+        )
+        assert login.status_code == 200
+        client.headers["X-CSRF-Token"] = login.json()["csrf_token"]
+        yield client
+
+    hotel = await db_session.get(DraftHotel, hotel.id)
+    assert hotel is not None
+    for key, value in original_hotel.items():
+        setattr(hotel, key, value)
+    for channel_id, values in original_channels.items():
+        channel = await db_session.get(DraftChannel, channel_id)
+        assert channel is not None
+        for key, value in values.items():
+            setattr(channel, key, value)
+    created_announcements = (
+        await db_session.scalars(
+            select(DraftAnnouncement).where(
+                DraftAnnouncement.id.not_in(original_announcement_ids)
+            )
+        )
+    ).all()
+    for item in created_announcements:
+        await db_session.delete(item)
+    created_assets = (
+        await db_session.scalars(select(Asset).where(Asset.id.not_in(original_asset_ids)))
+    ).all()
+    for item in created_assets:
+        await db_session.delete(item)
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_draft_update_does_not_change_published_snapshot(
+    admin_client, db_session
+) -> None:
+    version = PublishedVersion(
+        public_payload={"hotel": {"welcome_message": "published message"}},
+        private_source_payload_encrypted={"channels": []},
+    )
+    db_session.add(version)
+    await db_session.commit()
+
+    response = await admin_client.patch(
+        "/api/v1/admin/draft/hotel", json={"welcome_message": "draft message"}
+    )
+
+    assert response.status_code == 200
+    await db_session.refresh(version)
+    assert version.public_payload["hotel"]["welcome_message"] == "published message"
+
+
+@pytest.mark.asyncio
+async def test_channel_source_secrets_are_encrypted_and_masked(
+    admin_client, db_session
+) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv1")
+    )
+    assert channel is not None
+
+    response = await admin_client.patch(
+        f"/api/v1/admin/draft/channels/{channel.id}",
+        json={
+            "source_type": "hls",
+            "source_url": "https://upstream.example/live.m3u8",
+            "source_username": "source-user",
+            "source_password": "source-password",
+            "source_headers": {
+                "Authorization": "Bearer source-token",
+                "X-Api-Key": "private-key",
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source_password"] == "********"
+    assert body["source_headers"] == {
+        "Authorization": "********",
+        "X-Api-Key": "********",
+    }
+    await db_session.refresh(channel)
+    assert channel.source_password_encrypted not in (None, "source-password")
+    assert "source-token" not in json.dumps(channel.source_headers_encrypted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"number": 0},
+        {"slug": "Upper_Case"},
+        {"source_type": "rtsp", "source_url": "https://user:pass@example.test/live"},
+    ],
+)
+async def test_channel_update_rejects_invalid_values_without_echoing_secrets(
+    admin_client, db_session, payload
+) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv2")
+    )
+    assert channel is not None
+
+    response = await admin_client.patch(
+        f"/api/v1/admin/draft/channels/{channel.id}", json=payload
+    )
+
+    assert response.status_code == 422
+    assert "user:pass" not in response.text
+    assert "example.test" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_channel_create_rejects_duplicate_number_and_slug(
+    admin_client,
+) -> None:
+    response = await admin_client.post(
+        "/api/v1/admin/draft/channels",
+        json={
+            "number": 1,
+            "name": "duplicate",
+            "slug": "cctv1",
+            "source_type": "hls",
+            "source_url": "",
+        },
+    )
+
+    assert response.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_hotel_rejects_blank_name_and_welcome_message(admin_client) -> None:
+    name = await admin_client.patch(
+        "/api/v1/admin/draft/hotel", json={"name": "  "}
+    )
+    welcome = await admin_client.patch(
+        "/api/v1/admin/draft/hotel", json={"welcome_message": ""}
+    )
+
+    assert name.status_code == 422
+    assert welcome.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_announcement_crud_validates_time_window(admin_client) -> None:
+    starts_at = datetime.now(UTC)
+    invalid = await admin_client.post(
+        "/api/v1/admin/draft/announcements",
+        json={
+            "title": "maintenance",
+            "summary": "summary",
+            "content": "content",
+            "starts_at": starts_at.isoformat(),
+            "ends_at": (starts_at - timedelta(minutes=1)).isoformat(),
+        },
+    )
+    assert invalid.status_code == 422
+
+    created = await admin_client.post(
+        "/api/v1/admin/draft/announcements",
+        json={
+            "title": "maintenance",
+            "summary": "summary",
+            "content": "content",
+            "starts_at": starts_at.isoformat(),
+            "ends_at": (starts_at + timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert created.status_code == 201
+
+    deleted = await admin_client.delete(
+        f"/api/v1/admin/draft/announcements/{created.json()['id']}"
+    )
+    assert deleted.status_code == 204
+
+
+PNG_1X1 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+    "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
+
+@pytest.mark.asyncio
+async def test_asset_upload_decodes_image_and_serves_only_recorded_key(admin_client) -> None:
+    uploaded = await admin_client.post(
+        "/api/v1/admin/assets",
+        files={"file": ("logo.png", PNG_1X1, "image/png")},
+    )
+
+    assert uploaded.status_code == 201
+    body = uploaded.json()
+    assert body["storage_key"].endswith(".png")
+    served = await admin_client.get(f"/api/v1/admin/assets/content/{body['storage_key']}")
+    assert served.status_code == 200
+    assert served.content == PNG_1X1
+
+    missing = await admin_client.get("/api/v1/admin/assets/content/not-recorded.png")
+    traversal = await admin_client.get(
+        "/api/v1/admin/assets/content/%2E%2E%2Fnot-recorded.png"
+    )
+    assert missing.status_code == 404
+    assert traversal.status_code in (404, 422)
+
+
+@pytest.mark.asyncio
+async def test_asset_upload_rejects_spoofed_and_oversized_content(admin_client) -> None:
+    spoofed = await admin_client.post(
+        "/api/v1/admin/assets",
+        files={"file": ("logo.png", b"not an image", "image/png")},
+    )
+    oversized = await admin_client.post(
+        "/api/v1/admin/assets",
+        files={"file": ("logo.png", b"0" * (8 * 1024 * 1024 + 1), "image/png")},
+    )
+
+    assert spoofed.status_code == 422
+    assert oversized.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_asset_upload_accepts_jpeg_and_webp(admin_client) -> None:
+    for image_format, content_type, extension in (
+        ("JPEG", "image/jpeg", ".jpg"),
+        ("WEBP", "image/webp", ".webp"),
+    ):
+        output = BytesIO()
+        Image.new("RGB", (1, 1), "white").save(output, format=image_format)
+        response = await admin_client.post(
+            "/api/v1/admin/assets",
+            files={"file": (f"logo{extension}", output.getvalue(), content_type)},
+        )
+        assert response.status_code == 201
+        assert response.json()["storage_key"].endswith(extension)
+
+
+@pytest.mark.asyncio
+async def test_asset_upload_rejects_dimension_above_4096(admin_client) -> None:
+    output = BytesIO()
+    Image.new("1", (4097, 1)).save(output, format="PNG")
+
+    response = await admin_client.post(
+        "/api/v1/admin/assets",
+        files={"file": ("too-wide.png", output.getvalue(), "image/png")},
+    )
+
+    assert response.status_code == 422
 
 
 @pytest.mark.asyncio
