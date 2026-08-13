@@ -12,6 +12,8 @@ COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe
 
 COPY pyproject.toml ./
 COPY src ./src
+COPY alembic.ini ./
+COPY alembic ./alembic
 COPY tests ./tests
 
 RUN pip install --no-cache-dir ".[test]"

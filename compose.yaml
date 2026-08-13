@@ -41,6 +41,8 @@ services:
       PUBLIC_RTSP_PORT: ${PUBLIC_RTSP_PORT:-8554}
       MEDIAMTX_API_URL: http://mediamtx:9997
       ASSETS_DIR: /data/assets
+      ADMIN_BOOTSTRAP_USERNAME: ${ADMIN_BOOTSTRAP_USERNAME:-admin}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:?Set ADMIN_BOOTSTRAP_PASSWORD before the first migration}
     volumes:
       - assets_data:/data/assets
     depends_on:

@@ -1,0 +1,126 @@
+from datetime import UTC, datetime, timedelta
+import json
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from iptv_api.models import DraftAnnouncement, DraftChannel, PublishedVersion, StreamRuntime
+from iptv_api.schemas import build_published_snapshot
+
+
+@pytest.mark.asyncio
+async def test_seed_contains_eight_expected_channels(db_session) -> None:
+    channels = (
+        await db_session.scalars(select(DraftChannel).order_by(DraftChannel.number))
+    ).all()
+
+    assert [item.number for item in channels] == [1, 2, 4, 5, 6, 7, 8, 13]
+    assert [item.name for item in channels] == [
+        "CCTV-1 综合",
+        "CCTV-2 财经",
+        "CCTV-4 中文国际",
+        "CCTV-5 体育",
+        "CCTV-5+ 体育赛事",
+        "CCTV-6 电影",
+        "CCTV-8 电视剧",
+        "CCTV-13 新闻",
+    ]
+    assert [item.media_path for item in channels] == [
+        "/live/cctv1",
+        "/live/cctv2",
+        "/live/cctv4",
+        "/live/cctv5",
+        "/live/cctv5plus",
+        "/live/cctv6",
+        "/live/cctv8",
+        "/live/cctv13",
+    ]
+    assert all(item.source_url == "" and item.enabled is False for item in channels)
+
+
+@pytest.mark.asyncio
+async def test_snapshot_excludes_private_source_data(db_session) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv1")
+    )
+    assert channel is not None
+    channel.enabled = True
+    channel.source_type = "rtsp"
+    channel.source_url = "rtsp://upstream.example/private-cctv1"
+    channel.source_username = "private-user"
+    channel.source_password_encrypted = "encrypted-password"
+    channel.source_headers_encrypted = {"authorization": "encrypted-header"}
+    await db_session.flush()
+
+    snapshot = await db_session.run_sync(build_published_snapshot)
+
+    public_payload = json.dumps(snapshot.public_payload)
+    private_payload = json.dumps(snapshot.private_source_payload)
+    assert "source_url" not in public_payload
+    assert "private-cctv1" not in public_payload
+    assert "encrypted-password" not in public_payload
+    assert "private-cctv1" in private_payload
+    assert "encrypted-password" in private_payload
+
+
+@pytest.mark.asyncio
+async def test_database_rejects_source_url_with_wrong_scheme(db_session) -> None:
+    channel = DraftChannel(
+        number=99,
+        name="测试频道",
+        slug="test-channel",
+        source_type="rtsp",
+        source_url="https://upstream.example/channel.m3u8",
+        media_path="/live/test-channel",
+    )
+    db_session.add(channel)
+
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+
+@pytest.mark.asyncio
+async def test_database_rejects_announcement_without_a_time_window(db_session) -> None:
+    starts_at = datetime.now(UTC)
+    announcement = DraftAnnouncement(
+        title="测试公告",
+        summary="测试摘要",
+        content="测试正文",
+        starts_at=starts_at,
+        ends_at=starts_at - timedelta(minutes=1),
+    )
+    db_session.add(announcement)
+
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+
+@pytest.mark.asyncio
+async def test_stream_runtime_accepts_only_declared_states(db_session) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv1")
+    )
+    assert channel is not None
+    db_session.add(StreamRuntime(channel_id=channel.id, state="unknown"))
+
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+
+@pytest.mark.asyncio
+async def test_published_versions_receive_monotonically_increasing_numbers(db_session) -> None:
+    first = PublishedVersion(
+        public_payload={"channels": []},
+        private_source_payload_encrypted={"channels": []},
+    )
+    second = PublishedVersion(
+        public_payload={"channels": []},
+        private_source_payload_encrypted={"channels": []},
+    )
+    db_session.add_all([first, second])
+
+    await db_session.flush()
+
+    assert first.version >= 1
+    assert second.version == first.version + 1
