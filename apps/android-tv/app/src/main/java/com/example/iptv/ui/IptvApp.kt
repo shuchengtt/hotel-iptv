@@ -95,7 +95,7 @@ private fun PublishedNavigation(
                     onRefresh = onRefresh,
                 )
             }
-            composable(Routes.LIVE) { StatusScreen("电视直播正在初始化") }
+            composable(Routes.LIVE) { LiveTvScreen(state.config.channels, nav::popBackStack) }
             composable(Routes.HOTEL) { HotelScreen(state.config.hotel, nav::popBackStack) }
             composable(Routes.ANNOUNCEMENTS) {
                 AnnouncementListScreen(
