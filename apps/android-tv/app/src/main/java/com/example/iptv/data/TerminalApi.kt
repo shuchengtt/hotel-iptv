@@ -54,7 +54,7 @@ class HttpTerminalApi(
         .readTimeout(12, TimeUnit.SECONDS)
         .build(),
     private val json: Json = Json { ignoreUnknownKeys = true },
-) : TerminalApi {
+) : TerminalApi, ConfigGateway {
     override suspend fun register(
         serverUrl: String,
         installationId: String,
@@ -80,6 +80,55 @@ class HttpTerminalApi(
                 .getOrElse { error -> throw RegistrationRejectedException("服务器返回的注册信息无效：${error.message}") }
             RegistrationResult(value.deviceId, value.token, value.alreadyRegistered)
         }
+    }
+
+    override suspend fun fetchConfig(
+        serverUrl: String,
+        credentials: TerminalCredentials,
+        etag: String?,
+    ): ConfigFetch = withContext(Dispatchers.IO) {
+        val builder = authorizedRequest(serverUrl, credentials, "/api/v1/terminal/config")
+        if (etag != null) builder.header("If-None-Match", etag)
+        execute(builder.get().build()).use { response ->
+            if (response.code == 304) return@withContext ConfigFetch.NotModified
+            if (response.code >= 500) throw RetryableConnectionException("配置服务暂时不可用")
+            if (!response.isSuccessful) throw RegistrationRejectedException("获取配置失败（${response.code}）")
+            ConfigFetch.Updated(
+                payloadJson = response.body?.string().orEmpty(),
+                etag = response.header("ETag"),
+            )
+        }
+    }
+
+    override suspend fun heartbeat(
+        serverUrl: String,
+        credentials: TerminalCredentials,
+        request: HeartbeatRequest,
+    ): Unit = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(request).toRequestBody(JSON_MEDIA_TYPE)
+        execute(
+            authorizedRequest(serverUrl, credentials, "/api/v1/terminal/heartbeat")
+                .post(body)
+                .build(),
+        ).use { response ->
+            if (response.code >= 500) throw RetryableConnectionException("心跳服务暂时不可用")
+            if (!response.isSuccessful) throw RegistrationRejectedException("终端心跳失败（${response.code}）")
+        }
+    }
+
+    private fun authorizedRequest(
+        serverUrl: String,
+        credentials: TerminalCredentials,
+        path: String,
+    ): Request.Builder = Request.Builder()
+        .url("${ServerAddress.normalize(serverUrl)}$path")
+        .header("Authorization", "Bearer ${credentials.token}")
+        .header("X-Device-Id", credentials.deviceId)
+
+    private fun execute(request: Request): okhttp3.Response = try {
+        client.newCall(request).execute()
+    } catch (error: IOException) {
+        throw RetryableConnectionException("无法连接服务器，请检查网络和地址", error)
     }
 
     companion object {

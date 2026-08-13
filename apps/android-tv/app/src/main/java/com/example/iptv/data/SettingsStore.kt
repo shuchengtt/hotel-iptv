@@ -11,10 +11,15 @@ import kotlinx.coroutines.flow.map
 
 private val Context.iptvSettings by preferencesDataStore(name = "iptv_settings")
 
-class SettingsStore(private val context: Context) {
-    val serverUrl: Flow<String?> = context.iptvSettings.data.map { it[SERVER_URL] }
+interface TerminalSettings {
+    val serverUrl: Flow<String?>
+    val credentials: Flow<TerminalCredentials?>
+}
+
+class SettingsStore(private val context: Context) : TerminalSettings {
+    override val serverUrl: Flow<String?> = context.iptvSettings.data.map { it[SERVER_URL] }
     val installationId: Flow<String?> = context.iptvSettings.data.map { it[INSTALLATION_ID] }
-    val credentials: Flow<TerminalCredentials?> = context.iptvSettings.data.map { values ->
+    override val credentials: Flow<TerminalCredentials?> = context.iptvSettings.data.map { values ->
         val deviceId = values[DEVICE_ID]
         val token = values[TOKEN]
         if (deviceId != null && token != null) TerminalCredentials(deviceId, token) else null
@@ -56,4 +61,3 @@ class SettingsStore(private val context: Context) {
         private val TOKEN = stringPreferencesKey("terminal_token")
     }
 }
-

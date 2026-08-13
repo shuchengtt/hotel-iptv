@@ -169,27 +169,27 @@ git commit -m "电视端：实现服务器配置与自动注册"
 - Create: `apps/android-tv/app/src/main/java/com/example/iptv/data/ConfigSocket.kt`
 - Test: `apps/android-tv/app/src/test/java/com/example/iptv/data/ConfigRepositoryTest.kt`
 
-- [ ] **Step 1: Write failing cache consistency tests**
+- [x] **Step 1: Write failing cache consistency tests**
 
 Cover first online fetch, offline startup from cache with `stale=true`, ignoring push versions at or below the active version, fetching the complete payload after a higher version event, transactional replacement, malformed payload rejection and continued use of the prior version.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest --tests *ConfigRepositoryTest`
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implement repository, Room storage and WebSocket**
+- [x] **Step 3: Implement repository, Room storage and WebSocket**
 
 Persist one serialized, schema-versioned published snapshot in a Room transaction. WebSocket messages contain only `config_published` plus version; the repository then downloads and validates the full config before replacing state. Reconnect with capped exponential backoff and send heartbeat every 30 seconds while online.
 
-- [ ] **Step 4: Verify cache and push behavior**
+- [x] **Step 4: Verify cache and push behavior**
 
 Run: `apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest --tests *ConfigRepositoryTest`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit configuration delivery**
+- [x] **Step 5: Commit configuration delivery**
 
 ```powershell
 git add apps/android-tv/app/src/main/java/com/example/iptv/domain apps/android-tv/app/src/main/java/com/example/iptv/data apps/android-tv/app/src/test/java/com/example/iptv/data/ConfigRepositoryTest.kt
