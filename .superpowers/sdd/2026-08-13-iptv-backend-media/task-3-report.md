@@ -2,9 +2,9 @@
 
 ## Status
 
-`DONE_WITH_CONCERNS`
+`DONE`
 
-Implementation and focused Compose/PostgreSQL verification are complete. The required final no-mount packaged-image full suite was not completed because the final image rebuild was interrupted by the user and the user then instructed that no further builds or tests be started.
+Implementation, focused Compose/PostgreSQL verification, final packaged-image build, and the no-mount full suite are complete. The packaged verification evidence is recorded in the closure section below.
 
 ## RED Evidence
 
@@ -51,7 +51,7 @@ git diff --check                                      -> exit 0 (line-ending war
 docker compose --progress plain build api             -> exit 0 after dependency additions
 ```
 
-The later final rebuild, needed to package the server-side session-expiry change, was interrupted and then explicitly prohibited from being restarted. Therefore no claim is made that the final committed source passed the no-mount packaged-image full suite.
+That interrupted verification was subsequently completed without source changes; see **Packaged Verification Closure** below.
 
 ## Route Contract
 
@@ -146,13 +146,96 @@ No migration, persistence model, published snapshot, publication, probing, runti
 
 ## Concerns
 
-1. The final no-mount packaged-image full suite remains unverified. Required next commands are:
+No outstanding Task 3 verification concern remains. The packaged full suite emits one upstream Starlette/FastAPI test-client deprecation warning. Deployment must still replace the development `SECRET_KEY` and example Fernet key with strong unique environment values.
+
+## Packaged Verification Closure
+
+The previously reported packaged-image concern was closed without changing application source or business behavior.
+
+Generated-file cleanup preview:
+
+```powershell
+git clean -nd -- apps/api/src/iptv_api/__pycache__/ apps/api/src/iptv_api/routes/__pycache__/ apps/api/src/iptv_api/services/__pycache__/ apps/api/tests/__pycache__/
+```
+
+Exact output:
+
+```text
+Would remove apps/api/src/iptv_api/__pycache__/
+Would remove apps/api/src/iptv_api/routes/__pycache__/
+Would remove apps/api/src/iptv_api/services/__pycache__/
+Would remove apps/api/tests/__pycache__/
+```
+
+Generated-file cleanup:
+
+```powershell
+git clean -fd -- apps/api/src/iptv_api/__pycache__/ apps/api/src/iptv_api/routes/__pycache__/ apps/api/src/iptv_api/services/__pycache__/ apps/api/tests/__pycache__/
+```
+
+Exact output:
+
+```text
+Removing apps/api/src/iptv_api/__pycache__/
+Removing apps/api/src/iptv_api/routes/__pycache__/
+Removing apps/api/src/iptv_api/services/__pycache__/
+Removing apps/api/tests/__pycache__/
+```
+
+Packaged image build:
 
 ```powershell
 docker compose --progress plain build api
+```
+
+Exact completion output (`exit code 0`, wall time `217.8 seconds`):
+
+```text
+#17 203.6 Successfully built iptv-api
+#17 208.1 Successfully installed Mako-1.4.1 MarkupSafe-3.0.3 alembic-1.19.1 annotated-doc-0.0.5 annotated-types-0.8.0 anyio-4.14.2 argon2-cffi-23.1.0 argon2-cffi-bindings-25.1.0 asyncpg-0.31.0 certifi-2026.7.22 cffi-2.1.1 click-8.4.2 cryptography-45.0.7 fastapi-0.141.1 greenlet-3.5.5 h11-0.16.0 httpcore-1.0.9 httptools-0.8.0 httpx-0.28.1 idna-3.18 iniconfig-2.3.0 iptv-api-0.1.0 packaging-26.3 pillow-12.3.0 pluggy-1.6.0 pycparser-3.0 pydantic-2.13.4 pydantic-core-2.46.4 pydantic-settings-2.15.0 pygments-2.20.0 pytest-8.4.2 pytest-asyncio-0.26.0 python-dotenv-1.2.2 python-multipart-0.0.32 pyyaml-6.0.3 sqlalchemy-2.0.52 starlette-1.6.0 typing-extensions-4.16.0 typing-inspection-0.4.4 uvicorn-0.52.1 uvloop-0.22.1 watchfiles-1.2.0 websockets-17.0.1
+#17 DONE 209.5s
+#18 exporting to image
+#18 exporting layers
+#18 exporting layers 4.1s done
+#18 exporting manifest sha256:4276cf866dccb235a4172ebfa91f3f9c8f2b4debdb2777eb0f23baf0fc18c2b6 0.0s done
+#18 exporting config sha256:50238a5e476c3bad46eb68960fe80c5922c55994b644f7cc3fdf525a2db0a45d 0.0s done
+#18 exporting attestation manifest sha256:429b8172299d561141ab67dfe9b3b53af77abd01a6a0906c9eadd7f0756cb875 0.0s done
+#18 exporting manifest list sha256:97936c9f896f53304b152de534a8b972d64aaf654819945f668c2978c55705bf 0.0s done
+#18 naming to docker.io/library/iptv-implementation-api:latest done
+#18 unpacking to docker.io/library/iptv-implementation-api:latest
+#18 unpacking to docker.io/library/iptv-implementation-api:latest 0.8s done
+#18 DONE 5.1s
+#19 resolving provenance for metadata file
+#19 DONE 0.0s
+ Image iptv-implementation-api Building
+ Image iptv-implementation-api Built
+```
+
+Full no-mount packaged-image suite:
+
+```powershell
 docker compose run --rm api pytest -q
 ```
 
-2. The default local `SECRET_KEY` and example Fernet key are development values. Deployment must provide strong unique values through environment configuration.
+Exact output (`exit code 0`, wall time `12.5 seconds`):
 
-3. Python `__pycache__` directories created by local syntax checks remain untracked in the worktree; they are intentionally excluded from the commit.
+```text
+...............................                                          [100%]
+=============================== warnings summary ===============================
+../usr/local/lib/python3.12/site-packages/fastapi/testclient.py:1
+  /usr/local/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+31 passed, 1 warning in 8.94s
+ Container iptv-implementation-postgres-1 Running
+ Container iptv-implementation-mediamtx-1 Running
+ Container iptv-implementation-mediamtx-1 Waiting
+ Container iptv-implementation-postgres-1 Waiting
+ Container iptv-implementation-postgres-1 Healthy
+ Container iptv-implementation-mediamtx-1 Healthy
+ Container iptv-implementation-api-run-c027dbccab97 Creating
+ Container iptv-implementation-api-run-c027dbccab97 Created
+```
+
+The warning is an upstream Starlette/FastAPI test-client deprecation notice. It did not fail the suite and did not expose a Task 3 business-behavior bug.
