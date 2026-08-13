@@ -1,0 +1,390 @@
+import asyncio
+import logging
+from collections.abc import Mapping
+from datetime import datetime
+from typing import Any, Protocol, cast
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from iptv_api.models import (
+    AuditLog,
+    CurrentPublishedVersion,
+    PublishedVersion,
+)
+from iptv_api.schemas import build_published_snapshot
+from iptv_api.security import decrypt_source_secret
+from iptv_api.services.probe import ProbeError, SourceCredentials, SourceProbe
+from iptv_api.services.streams import SourceType, StreamManager, StreamSpec
+
+
+logger = logging.getLogger(__name__)
+PUBLISH_LOCK_KEY = 0x49505456
+READY_TIMEOUT_SECONDS = 20
+
+
+class BroadcastHub(Protocol):
+    async def broadcast(self, event: dict[str, Any]) -> None: ...
+
+
+class PublishedVersionRead(BaseModel):
+    id: UUID
+    version: int
+    created_at: datetime
+    job_id: UUID
+
+
+class PublishJobRead(BaseModel):
+    id: UUID
+    status: str
+    version: int | None
+    message: str
+    created_at: datetime
+
+
+class PublishError(RuntimeError):
+    pass
+
+
+class PublishInProgress(PublishError):
+    def __init__(self) -> None:
+        super().__init__("已有发布任务正在执行")
+
+
+class PublishRejected(PublishError):
+    def __init__(self, message: str, job_id: UUID) -> None:
+        super().__init__(message)
+        self.job_id = job_id
+
+
+class PublishService:
+    def __init__(
+        self,
+        session: AsyncSession,
+        source_probe: SourceProbe,
+        stream_manager: StreamManager,
+        ws_hub: BroadcastHub,
+    ) -> None:
+        self._session = session
+        self._source_probe = source_probe
+        self._stream_manager = stream_manager
+        self._ws_hub = ws_hub
+
+    async def publish(self, actor_id: UUID) -> PublishedVersionRead:
+        job_id = uuid4()
+        if not await self._try_acquire_lock():
+            await self._session.rollback()
+            raise PublishInProgress()
+
+        previous = await self._current_version()
+        old_specs = _stream_specs(previous) if previous is not None else []
+        candidate: PublishedVersion | None = None
+        try:
+            snapshot = await self._session.run_sync(build_published_snapshot)
+            candidate = PublishedVersion(
+                public_payload=snapshot.public_payload,
+                private_source_payload_encrypted=snapshot.private_source_payload,
+            )
+            self._session.add(candidate)
+            await self._session.flush()
+
+            new_specs = _stream_specs(candidate)
+            await self._probe_all(candidate)
+            changed_specs = _changed_specs(old_specs, new_specs)
+            removed_ids = _removed_channel_ids(old_specs, new_specs)
+
+            candidate_paths = [
+                await self._stream_manager.start_candidate(job_id, spec)
+                for spec in changed_specs
+            ]
+            for path in candidate_paths:
+                await self._stream_manager.wait_ready(path, READY_TIMEOUT_SECONDS)
+
+            for spec in changed_specs:
+                await self._stream_manager.activate(spec)
+            for spec in changed_specs:
+                await self._stream_manager.wait_ready(
+                    spec.output_path, READY_TIMEOUT_SECONDS
+                )
+
+            await self._set_current(candidate)
+            self._record_job(
+                job_id,
+                actor_id,
+                action="发布成功",
+                level="info",
+                details={
+                    "status": "succeeded",
+                    "version": candidate.version,
+                    "message": "配置发布成功",
+                },
+            )
+            await self._finalize_runtime(job_id, removed_ids)
+            await self._session.commit()
+        except asyncio.CancelledError:
+            await self._rollback_runtime(job_id, old_specs)
+            await self._session.rollback()
+            raise
+        except Exception as exc:
+            message = _safe_failure_message(exc)
+            await self._rollback_runtime(job_id, old_specs)
+            await self._session.rollback()
+            await self._record_failure(job_id, actor_id, message)
+            raise PublishRejected(message, job_id) from exc
+
+        assert candidate is not None
+        event = {"type": "config_published", "version": candidate.version}
+        await self._ws_hub.broadcast(event)
+        return PublishedVersionRead(
+            id=candidate.id,
+            version=candidate.version,
+            created_at=candidate.created_at,
+            job_id=job_id,
+        )
+
+    async def _try_acquire_lock(self) -> bool:
+        result = await self._session.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:key)"),
+            {"key": PUBLISH_LOCK_KEY},
+        )
+        return result is True
+
+    async def _current_version(self) -> PublishedVersion | None:
+        pointer = await self._session.scalar(
+            select(CurrentPublishedVersion).where(
+                CurrentPublishedVersion.singleton.is_(True)
+            )
+        )
+        if pointer is None:
+            return None
+        return await self._session.get(PublishedVersion, pointer.published_version_id)
+
+    async def _probe_all(self, candidate: PublishedVersion) -> None:
+        for source in _source_credentials(candidate):
+            result = await asyncio.to_thread(self._source_probe.probe, source)
+            if not result.compatible:
+                raise PublishError("直播源编码不兼容，仅支持 H.264/H.265 视频和 AAC 音频")
+
+    async def _set_current(self, candidate: PublishedVersion) -> None:
+        pointer = await self._session.scalar(
+            select(CurrentPublishedVersion)
+            .where(CurrentPublishedVersion.singleton.is_(True))
+            .with_for_update()
+        )
+        if pointer is None:
+            self._session.add(
+                CurrentPublishedVersion(published_version_id=candidate.id)
+            )
+        else:
+            pointer.published_version_id = candidate.id
+
+    def _record_job(
+        self,
+        job_id: UUID,
+        actor_id: UUID,
+        *,
+        action: str,
+        level: str,
+        details: dict[str, Any],
+    ) -> None:
+        self._session.add(
+            AuditLog(
+                id=job_id,
+                actor_admin_id=actor_id,
+                level=level,
+                action=action,
+                details=details,
+            )
+        )
+
+    async def _record_failure(
+        self, job_id: UUID, actor_id: UUID, message: str
+    ) -> None:
+        self._record_job(
+            job_id,
+            actor_id,
+            action="发布失败",
+            level="error",
+            details={"status": "failed", "version": None, "message": message},
+        )
+        try:
+            await self._session.commit()
+        except Exception:
+            await self._session.rollback()
+            logger.exception("Failed to persist publish failure audit")
+
+    async def _rollback_runtime(
+        self, job_id: UUID, old_specs: list[StreamSpec]
+    ) -> None:
+        try:
+            await self._stream_manager.stop_candidates(job_id)
+        except Exception:
+            logger.exception("Failed to stop candidate streams during rollback")
+        try:
+            await self._stream_manager.restore(old_specs)
+        except Exception:
+            logger.exception("Failed to restore production streams during rollback")
+
+    async def _finalize_runtime(
+        self, job_id: UUID, removed_ids: set[UUID]
+    ) -> None:
+        await self._stream_manager.stop_candidates(job_id)
+        for channel_id in removed_ids:
+            await self._stream_manager.stop(channel_id)
+
+
+async def get_current_published_version(
+    session: AsyncSession,
+) -> PublishedVersion | None:
+    pointer = await session.scalar(
+        select(CurrentPublishedVersion).where(
+            CurrentPublishedVersion.singleton.is_(True)
+        )
+    )
+    if pointer is None:
+        return None
+    return await session.get(PublishedVersion, pointer.published_version_id)
+
+
+async def get_publish_job(
+    session: AsyncSession, job_id: UUID
+) -> PublishJobRead | None:
+    audit = await session.get(AuditLog, job_id)
+    if audit is None or audit.action not in {"发布成功", "发布失败"}:
+        return None
+    details = audit.details if isinstance(audit.details, Mapping) else {}
+    version = details.get("version")
+    return PublishJobRead(
+        id=audit.id,
+        status=str(details.get("status", "unknown")),
+        version=int(version) if version is not None else None,
+        message=str(details.get("message", "")),
+        created_at=audit.created_at,
+    )
+
+
+def _stream_specs(version: PublishedVersion) -> list[StreamSpec]:
+    public_channels = _channels_by_id(version.public_payload)
+    private_channels = _private_channels(version)
+    specs: list[StreamSpec] = []
+    for private in private_channels:
+        channel_id = UUID(_required_text(private, "id"))
+        public = public_channels.get(str(channel_id))
+        if public is None:
+            raise PublishError("发布快照中的频道公开信息不完整")
+        source_type = _required_text(private, "source_type")
+        if source_type not in {"hls", "http_stream", "rtsp"}:
+            raise PublishError("发布快照中的直播源类型无效")
+        encrypted_headers = private.get("source_headers_encrypted", {})
+        if not isinstance(encrypted_headers, Mapping):
+            raise PublishError("发布快照中的直播源请求头无效")
+        encrypted_password = private.get("source_password_encrypted")
+        specs.append(
+            StreamSpec(
+                channel_id=channel_id,
+                slug=_required_text(private, "slug"),
+                source_type=cast(SourceType, source_type),
+                source_url=_required_text(private, "source_url"),
+                source_headers={
+                    str(key): decrypt_source_secret(str(value))
+                    for key, value in encrypted_headers.items()
+                },
+                source_username=_optional_text(private.get("source_username")),
+                source_password=(
+                    decrypt_source_secret(str(encrypted_password))
+                    if encrypted_password
+                    else None
+                ),
+                output_path=_required_text(public, "media_path"),
+            )
+        )
+    return specs
+
+
+def _source_credentials(version: PublishedVersion) -> list[SourceCredentials]:
+    credentials: list[SourceCredentials] = []
+    for private in _private_channels(version):
+        source_type = _required_text(private, "source_type")
+        if source_type not in {"hls", "http_stream", "rtsp"}:
+            raise PublishError("发布快照中的直播源类型无效")
+        headers = private.get("source_headers_encrypted", {})
+        if not isinstance(headers, Mapping):
+            raise PublishError("发布快照中的直播源请求头无效")
+        credentials.append(
+            SourceCredentials(
+                source_type=cast(SourceType, source_type),
+                source_url=_required_text(private, "source_url"),
+                source_username=_optional_text(private.get("source_username")),
+                source_password_encrypted=_optional_text(
+                    private.get("source_password_encrypted")
+                ),
+                source_headers_encrypted={
+                    str(key): str(value) for key, value in headers.items()
+                },
+            )
+        )
+    return credentials
+
+
+def _private_channels(version: PublishedVersion) -> list[Mapping[str, object]]:
+    channels = version.private_source_payload_encrypted.get("channels", [])
+    if not isinstance(channels, list):
+        raise PublishError("发布快照中的直播源配置无效")
+    if any(not isinstance(channel, Mapping) for channel in channels):
+        raise PublishError("发布快照中的直播源配置无效")
+    return cast(list[Mapping[str, object]], channels)
+
+
+def _channels_by_id(
+    payload: Mapping[str, object],
+) -> dict[str, Mapping[str, object]]:
+    channels = payload.get("channels", [])
+    if not isinstance(channels, list):
+        raise PublishError("发布快照中的频道配置无效")
+    result: dict[str, Mapping[str, object]] = {}
+    for channel in channels:
+        if not isinstance(channel, Mapping):
+            raise PublishError("发布快照中的频道配置无效")
+        result[_required_text(channel, "id")] = channel
+    return result
+
+
+def _changed_specs(
+    old_specs: list[StreamSpec], new_specs: list[StreamSpec]
+) -> list[StreamSpec]:
+    old_by_id = {spec.channel_id: spec for spec in old_specs}
+    return [spec for spec in new_specs if old_by_id.get(spec.channel_id) != spec]
+
+
+def _removed_channel_ids(
+    old_specs: list[StreamSpec], new_specs: list[StreamSpec]
+) -> set[UUID]:
+    return {spec.channel_id for spec in old_specs} - {
+        spec.channel_id for spec in new_specs
+    }
+
+
+def _required_text(value: Mapping[str, object], key: str) -> str:
+    item = value.get(key)
+    if not isinstance(item, str) or not item:
+        raise PublishError(f"发布快照字段 {key} 无效")
+    return item
+
+
+def _optional_text(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise PublishError("发布快照中的可选文本字段无效")
+    return value
+
+
+def _safe_failure_message(exc: Exception) -> str:
+    if isinstance(exc, ProbeError):
+        return exc.message
+    if isinstance(exc, (PublishError, TimeoutError)):
+        return str(exc)
+    logger.exception("Unexpected publication failure")
+    return "发布执行失败，请检查直播源和媒体服务状态"
