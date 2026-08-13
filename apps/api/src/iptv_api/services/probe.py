@@ -154,6 +154,8 @@ class SourceProbe:
             payload = json.loads(output)
         except (TypeError, json.JSONDecodeError) as exc:
             raise ProbeParseError() from exc
+        if not isinstance(payload, Mapping):
+            raise ProbeParseError()
         return self.parse(payload)
 
     def parse(self, payload: Mapping[str, Any]) -> ProbeResult:

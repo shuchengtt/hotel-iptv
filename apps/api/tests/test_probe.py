@@ -20,6 +20,7 @@ from iptv_api.services.mediamtx import (
     MediaMtxSchemaError,
 )
 from iptv_api.services.probe import (
+    ProbeParseError,
     ProbeTimeout,
     SourceCredentials,
     SourceProbe,
@@ -174,6 +175,26 @@ def test_probe_decrypts_credentials_only_for_runner(
     assert "Authorization: Bearer private-header" in command
 
 
+def test_probe_rejects_non_object_json_root() -> None:
+    probe = SourceProbe(runner=FakeRunner("[]"))
+
+    with pytest.raises(ProbeParseError) as exc_info:
+        probe.probe(
+            SourceCredentials(
+                source_type="hls",
+                source_url="https://fixture/live/index.m3u8",
+                source_username=None,
+                source_password_encrypted=None,
+                source_headers_encrypted={},
+            )
+        )
+
+    assert exc_info.value.detail() == {
+        "code": "source_probe_parse_failed",
+        "message": "无法解析直播源媒体信息",
+    }
+
+
 def test_subprocess_runner_terminates_process_group_on_timeout(monkeypatch) -> None:
     class FakeProcess:
         pid = 1234
@@ -229,7 +250,7 @@ def test_mediamtx_lists_paths_and_sessions() -> None:
             "http://mediamtx:9997/v3/paths/list": FakeResponse(
                 200, {"itemCount": 1, "pageCount": 1, "items": [{"name": "live/cctv1"}]}
             ),
-            "http://mediamtx:9997/v3/rtsp/sessions/list": FakeResponse(
+            "http://mediamtx:9997/v3/rtspsessions/list": FakeResponse(
                 200, {"itemCount": 1, "pageCount": 1, "items": [{"id": "session-1"}]}
             ),
         }
@@ -338,6 +359,61 @@ async def test_probe_route_uses_persisted_draft_without_mutating_it(
             channel.source_password_encrypted,
             channel.source_headers_encrypted,
         ) == persisted
+    finally:
+        app.dependency_overrides.pop(get_source_probe, None)
+        (
+            channel.source_type,
+            channel.source_url,
+            channel.source_username,
+            channel.source_password_encrypted,
+            channel.source_headers_encrypted,
+        ) = original
+        await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_probe_route_returns_structured_error_for_non_object_ffprobe_json(
+    probe_client, db_session, monkeypatch
+) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv1")
+    )
+    assert channel is not None
+    original = (
+        channel.source_type,
+        channel.source_url,
+        channel.source_username,
+        channel.source_password_encrypted,
+        dict(channel.source_headers_encrypted),
+    )
+    channel.source_type = "hls"
+    channel.source_url = "https://fixture/live/index.m3u8?token=private-token"
+    channel.source_username = "source-user"
+    channel.source_password_encrypted = encrypt_source_secret("source-password")
+    channel.source_headers_encrypted = {
+        "Authorization": encrypt_source_secret("Bearer private-header")
+    }
+    await db_session.commit()
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_source_probe,
+        lambda: SourceProbe(runner=FakeRunner("[]")),
+    )
+    try:
+        response = await probe_client.post(
+            f"/api/v1/admin/draft/channels/{channel.id}/probe"
+        )
+
+        assert response.status_code == 502
+        assert response.json() == {
+            "detail": {
+                "code": "source_probe_parse_failed",
+                "message": "无法解析直播源媒体信息",
+            }
+        }
+        assert "private-token" not in response.text
+        assert "source-password" not in response.text
+        assert "private-header" not in response.text
     finally:
         app.dependency_overrides.pop(get_source_probe, None)
         (

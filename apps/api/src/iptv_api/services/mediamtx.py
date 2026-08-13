@@ -76,7 +76,7 @@ class MediaMtxClient:
         return self._items("/paths/list")
 
     def list_sessions(self) -> list[dict[str, Any]]:
-        return self._items("/rtsp/sessions/list")
+        return self._items("/rtspsessions/list")
 
     def _items(self, path: str) -> list[dict[str, Any]]:
         payload = self._payload(self._get(path))
