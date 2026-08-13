@@ -1,0 +1,267 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const httpMock = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  patch: vi.fn(),
+  delete: vi.fn(),
+}))
+
+vi.mock('@/api/http', () => ({ default: httpMock }))
+
+import { adminApi } from '@/api/admin'
+
+const hotelApi = {
+  id: 'hotel-1',
+  name: '演示酒店',
+  logo_asset_id: 'asset-1',
+  welcome_message: '欢迎入住',
+  description: '酒店介绍',
+  phone: '010-12345678',
+  address: '北京市',
+  gallery_asset_ids: ['asset-2'],
+}
+
+const channelApi = {
+  id: 'channel-1',
+  number: 1,
+  name: 'CCTV-1 综合',
+  slug: 'cctv1',
+  logo_asset_id: null,
+  sort_order: 0,
+  enabled: true,
+  source_type: 'rtsp',
+  source_url: 'rtsp://example/live',
+  source_username: 'viewer',
+  source_password: '********',
+  source_headers: { Authorization: '********' },
+  media_path: '/live/cctv1',
+}
+
+const announcementApi = {
+  id: 'announcement-1',
+  title: '通知',
+  summary: '摘要',
+  content: '正文',
+  starts_at: '2026-08-13T08:00:00+08:00',
+  ends_at: '2026-08-14T08:00:00+08:00',
+  sort_order: 1,
+  enabled: true,
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+})
+
+describe('adminApi 草稿与资源契约', () => {
+  it('聚合加载三个实际草稿端点并转换为 camelCase', async () => {
+    httpMock.get
+      .mockResolvedValueOnce({ data: hotelApi })
+      .mockResolvedValueOnce({ data: [channelApi] })
+      .mockResolvedValueOnce({ data: [announcementApi] })
+
+    const draft = await adminApi.getDraft()
+
+    expect(httpMock.get.mock.calls.map(([url]) => url)).toEqual([
+      '/draft/hotel',
+      '/draft/channels',
+      '/draft/announcements',
+    ])
+    expect(draft.hotel.welcomeMessage).toBe('欢迎入住')
+    expect(draft.channels[0]).toMatchObject({
+      logoAssetId: null,
+      sourceType: 'rtsp',
+      sourceUrl: 'rtsp://example/live',
+      sourceHeaders: { Authorization: '********' },
+      mediaPath: '/live/cctv1',
+    })
+    expect(draft.announcements[0]).toMatchObject({
+      content: '正文',
+      startsAt: '2026-08-13T08:00:00+08:00',
+      sortOrder: 1,
+    })
+    expect(draft.channels[0]).not.toHaveProperty('source_url')
+  })
+
+  it('覆盖 hotel、channels、announcements 的 CRUD 与 probe 路径和请求映射', async () => {
+    httpMock.patch.mockResolvedValue({ data: hotelApi })
+    httpMock.post
+      .mockResolvedValueOnce({ data: channelApi })
+      .mockResolvedValueOnce({ data: announcementApi })
+      .mockResolvedValueOnce({
+        data: {
+          video_codec: 'h264',
+          audio_codec: 'aac',
+          width: 1920,
+          height: 1080,
+          frame_rate: 25,
+          bitrate_bps: 4_000_000,
+          compatible: true,
+        },
+      })
+    httpMock.get
+      .mockResolvedValueOnce({ data: channelApi })
+      .mockResolvedValueOnce({ data: announcementApi })
+    httpMock.delete.mockResolvedValue({ data: undefined })
+
+    await adminApi.updateHotelDraft({ welcomeMessage: '新欢迎词', galleryAssetIds: [] })
+    await adminApi.createChannel({
+      number: 1,
+      name: 'CCTV-1 综合',
+      slug: 'cctv1',
+      logoAssetId: null,
+      sortOrder: 0,
+      enabled: true,
+      sourceType: 'rtsp',
+      sourceUrl: 'rtsp://user:pass@example/live',
+      sourceUsername: 'user',
+      sourcePassword: 'pass',
+      sourceHeaders: { Authorization: 'secret' },
+    })
+    await adminApi.getChannel('channel-1')
+    await adminApi.updateChannel('channel-1', { sortOrder: 2 })
+    await adminApi.deleteChannel('channel-1')
+    await adminApi.createAnnouncement({
+      title: '通知',
+      summary: '摘要',
+      content: '正文',
+      startsAt: '2026-08-13T08:00:00+08:00',
+      endsAt: '2026-08-14T08:00:00+08:00',
+      sortOrder: 1,
+      enabled: true,
+    })
+    await adminApi.getAnnouncement('announcement-1')
+    await adminApi.updateAnnouncement('announcement-1', { startsAt: '2026-08-15T08:00:00+08:00' })
+    await adminApi.deleteAnnouncement('announcement-1')
+    const probe = await adminApi.probeChannel('channel-1')
+
+    expect(httpMock.patch).toHaveBeenNthCalledWith(1, '/draft/hotel', {
+      welcome_message: '新欢迎词',
+      gallery_asset_ids: [],
+    })
+    expect(httpMock.post).toHaveBeenNthCalledWith(1, '/draft/channels', expect.objectContaining({
+      logo_asset_id: null,
+      sort_order: 0,
+      source_type: 'rtsp',
+      source_url: 'rtsp://user:pass@example/live',
+      source_username: 'user',
+      source_password: 'pass',
+      source_headers: { Authorization: 'secret' },
+    }))
+    expect(httpMock.patch).toHaveBeenNthCalledWith(2, '/draft/channels/channel-1', { sort_order: 2 })
+    expect(httpMock.post).toHaveBeenNthCalledWith(2, '/draft/announcements', expect.objectContaining({
+      starts_at: '2026-08-13T08:00:00+08:00',
+      ends_at: '2026-08-14T08:00:00+08:00',
+      sort_order: 1,
+    }))
+    expect(httpMock.patch).toHaveBeenNthCalledWith(3, '/draft/announcements/announcement-1', {
+      starts_at: '2026-08-15T08:00:00+08:00',
+    })
+    expect(httpMock.delete).toHaveBeenCalledWith('/draft/channels/channel-1')
+    expect(httpMock.delete).toHaveBeenCalledWith('/draft/announcements/announcement-1')
+    expect(httpMock.post).toHaveBeenNthCalledWith(3, '/draft/channels/channel-1/probe')
+    expect(probe).toMatchObject({ videoCodec: 'h264', frameRate: 25, bitrateBps: 4_000_000 })
+  })
+
+  it('覆盖资源上传、查询、删除和内容 URL', async () => {
+    const assetApi = {
+      id: 'asset-1',
+      storage_key: 'ab/logo.png',
+      original_filename: 'logo.png',
+      content_type: 'image/png',
+      size_bytes: 128,
+    }
+    httpMock.get.mockResolvedValue({ data: [assetApi] })
+    httpMock.post.mockResolvedValue({ data: assetApi })
+    httpMock.delete.mockResolvedValue({ data: undefined })
+    const file = new File(['png'], 'logo.png', { type: 'image/png' })
+
+    const listed = await adminApi.listAssets()
+    const uploaded = await adminApi.uploadAsset(file)
+    await adminApi.deleteAsset('asset-1')
+
+    expect(httpMock.get).toHaveBeenCalledWith('/assets')
+    expect(httpMock.post).toHaveBeenCalledWith('/assets', expect.any(FormData))
+    expect(httpMock.delete).toHaveBeenCalledWith('/assets/asset-1')
+    expect(listed[0]).toMatchObject({ storageKey: 'ab/logo.png', sizeBytes: 128 })
+    expect(uploaded.originalFilename).toBe('logo.png')
+    expect(adminApi.assetContentUrl('ab/logo.png')).toBe('/api/v1/admin/assets/content/ab%2Flogo.png')
+  })
+})
+
+describe('adminApi 发布、运行状态、终端和历史契约', () => {
+  it('映射发布结果、当前版本和发布任务', async () => {
+    httpMock.post.mockResolvedValue({
+      data: { id: 'version-id', version: 2, created_at: 'now', job_id: 'job-id' },
+    })
+    httpMock.get
+      .mockResolvedValueOnce({
+        data: { id: 'version-id', version: 2, created_at: 'now', public_payload: { hotel: null, channels: [], announcements: [] } },
+      })
+      .mockResolvedValueOnce({
+        data: { id: 'job-id', status: 'succeeded', version: 2, message: '配置发布成功', created_at: 'now' },
+      })
+
+    const result = await adminApi.publish()
+    const current = await adminApi.getCurrentPublishedVersion()
+    const job = await adminApi.getPublishJob('job-id')
+
+    expect(httpMock.post).toHaveBeenCalledWith('/publish')
+    expect(httpMock.get).toHaveBeenNthCalledWith(1, '/publish/current')
+    expect(httpMock.get).toHaveBeenNthCalledWith(2, '/publish/jobs/job-id')
+    expect(result).toEqual({ id: 'version-id', version: 2, createdAt: 'now', jobId: 'job-id' })
+    expect(current.publicPayload.channels).toEqual([])
+    expect(job.createdAt).toBe('now')
+  })
+
+  it('覆盖 runtime summary、streams、terminals、logs 及基于日志的发布历史适配', async () => {
+    httpMock.get
+      .mockResolvedValueOnce({
+        data: {
+          channels: { total: 8, running: 7, reconnecting: 1, error: 0 },
+          paths: { total: 8, ready: 7 },
+          rtsp_sessions: { total: 100, publishers: 8, readers: 92 },
+          aggregate_bitrate_bps: 400_000_000,
+          terminals: { total: 100, online: 98 },
+          recent_errors: [],
+          generated_at: 'now',
+        },
+      })
+      .mockResolvedValueOnce({
+        data: [{ channel_id: 'channel-1', number: 1, name: 'CCTV-1', media_path: '/live/cctv1', state: 'running', retry_count: 1, last_error: null, last_started_at: 'now', path_ready: true, publishers: 1, readers: 12 }],
+      })
+      .mockResolvedValueOnce({
+        data: [{ device_id: 'device-1', installation_id: 'box-1', ip_address: '192.168.1.10', android_version: '12', app_version: '1.0', current_channel_id: 'channel-1', configuration_version: 2, last_seen_at: 'now', online: true }],
+      })
+      .mockResolvedValueOnce({
+        data: { items: [{ id: 'log-1', level: 'error', action: 'stream.error', actor_admin_id: null, channel_id: 'channel-1', terminal_id: null, details: { message: 'failed' }, created_at: 'now' }], next_cursor: 'next' },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          items: [
+            { id: 'publish-1', level: 'info', action: '发布成功', actor_admin_id: 'admin-1', channel_id: null, terminal_id: null, details: { status: 'succeeded', version: 2, message: '配置发布成功' }, created_at: 'now' },
+            { id: 'other-1', level: 'info', action: '终端注册', actor_admin_id: null, channel_id: null, terminal_id: 'terminal-1', details: {}, created_at: 'now' },
+          ],
+          next_cursor: null,
+        },
+      })
+
+    const summary = await adminApi.getRuntimeSummary()
+    const streams = await adminApi.listRuntimeStreams()
+    const terminals = await adminApi.listTerminals()
+    const logs = await adminApi.listRuntimeLogs({ channelId: 'channel-1', startsAt: 'start', limit: 20 })
+    const history = await adminApi.listPublishHistory()
+
+    expect(summary).toMatchObject({ aggregateBitrateBps: 400_000_000, rtspSessions: { readers: 92 }, generatedAt: 'now' })
+    expect(streams[0]).toMatchObject({ channelId: 'channel-1', retryCount: 1, pathReady: true })
+    expect(terminals[0]).toMatchObject({ deviceId: 'device-1', configurationVersion: 2, lastSeenAt: 'now' })
+    expect(httpMock.get).toHaveBeenNthCalledWith(4, '/runtime/logs', {
+      params: { channel_id: 'channel-1', starts_at: 'start', limit: 20 },
+    })
+    expect(logs).toMatchObject({ nextCursor: 'next' })
+    expect(httpMock.get).toHaveBeenNthCalledWith(5, '/runtime/logs', { params: { limit: 200 } })
+    expect(history).toEqual([
+      { id: 'publish-1', actorAdminId: 'admin-1', status: 'succeeded', version: 2, message: '配置发布成功', createdAt: 'now' },
+    ])
+  })
+})

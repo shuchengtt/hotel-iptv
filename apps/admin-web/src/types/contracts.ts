@@ -1,0 +1,210 @@
+export type SourceType = 'hls' | 'http_stream' | 'rtsp'
+export type DraftSection = 'hotel' | 'channels' | 'announcements'
+
+export interface HotelDraft {
+  id: string
+  name: string
+  logoAssetId: string | null
+  welcomeMessage: string
+  description: string
+  phone: string
+  address: string
+  galleryAssetIds: string[]
+}
+
+export type HotelDraftPatch = Partial<Omit<HotelDraft, 'id'>>
+
+export interface ChannelDraft {
+  id: string
+  number: number
+  name: string
+  slug: string
+  logoAssetId: string | null
+  sortOrder: number
+  enabled: boolean
+  sourceType: SourceType
+  sourceUrl: string
+  sourceUsername: string | null
+  sourcePassword: string | null
+  sourceHeaders: Record<string, string>
+  mediaPath: string
+}
+
+export type ChannelCreate = Omit<ChannelDraft, 'id' | 'mediaPath'>
+export type ChannelPatch = Partial<ChannelCreate>
+
+export interface AnnouncementDraft {
+  id: string
+  title: string
+  summary: string
+  content: string
+  startsAt: string
+  endsAt: string
+  sortOrder: number
+  enabled: boolean
+}
+
+export type AnnouncementCreate = Omit<AnnouncementDraft, 'id'>
+export type AnnouncementPatch = Partial<AnnouncementCreate>
+
+export interface DraftSnapshot {
+  hotel: HotelDraft
+  channels: ChannelDraft[]
+  announcements: AnnouncementDraft[]
+  assets: Asset[]
+}
+
+export interface Asset {
+  id: string
+  storageKey: string
+  originalFilename: string
+  contentType: string
+  sizeBytes: number
+  contentUrl: string
+}
+
+export interface ProbeResult {
+  videoCodec: string | null
+  audioCodec: string | null
+  width: number | null
+  height: number | null
+  frameRate: number | null
+  bitrateBps: number | null
+  compatible: boolean
+}
+
+export interface PublishResult {
+  id: string
+  version: number
+  createdAt: string
+  jobId: string
+}
+
+export interface PublishedHotel extends Omit<HotelDraft, 'id'> {}
+
+export interface PublishedChannel {
+  id: string
+  number: number
+  name: string
+  slug: string
+  logoAssetId: string | null
+  sortOrder: number
+  mediaPath: string
+}
+
+export interface PublishedAnnouncement {
+  id: string
+  title: string
+  summary: string
+  content: string
+  startsAt: string
+  endsAt: string
+  sortOrder: number
+}
+
+export interface PublishedPayload {
+  hotel: PublishedHotel | null
+  channels: PublishedChannel[]
+  announcements: PublishedAnnouncement[]
+}
+
+export interface PublishedVersion {
+  id: string
+  version: number
+  createdAt: string
+  publicPayload: PublishedPayload
+}
+
+export interface PublishJob {
+  id: string
+  status: string
+  version: number | null
+  message: string
+  createdAt: string
+}
+
+export interface RuntimeLog {
+  id: string
+  level: string
+  action: string
+  actorAdminId: string | null
+  channelId: string | null
+  terminalId: string | null
+  details: Record<string, unknown>
+  createdAt: string
+}
+
+export interface RuntimeSummary {
+  channels: {
+    total: number
+    running: number
+    reconnecting: number
+    error: number
+  }
+  paths: {
+    total: number
+    ready: number
+  }
+  rtspSessions: {
+    total: number
+    publishers: number
+    readers: number
+  }
+  aggregateBitrateBps: number
+  terminals: {
+    total: number
+    online: number
+  }
+  recentErrors: RuntimeLog[]
+  generatedAt: string
+}
+
+export interface RuntimeStream {
+  channelId: string
+  number: number
+  name: string
+  mediaPath: string
+  state: string
+  retryCount: number
+  lastError: string | null
+  lastStartedAt: string | null
+  pathReady: boolean
+  publishers: number
+  readers: number
+}
+
+export interface TerminalStatus {
+  deviceId: string
+  installationId: string
+  ipAddress: string | null
+  androidVersion: string | null
+  appVersion: string | null
+  currentChannelId: string | null
+  configurationVersion: number | null
+  lastSeenAt: string | null
+  online: boolean
+}
+
+export interface RuntimeLogFilters {
+  cursor?: string
+  limit?: number
+  level?: string
+  channelId?: string
+  terminalId?: string
+  startsAt?: string
+  endsAt?: string
+}
+
+export interface RuntimeLogPage {
+  items: RuntimeLog[]
+  nextCursor: string | null
+}
+
+export interface PublishHistoryEntry {
+  id: string
+  actorAdminId: string | null
+  status: string
+  version: number | null
+  message: string
+  createdAt: string
+}
