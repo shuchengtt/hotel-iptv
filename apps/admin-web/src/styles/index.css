@@ -1,0 +1,249 @@
+:root {
+  color: #202622;
+  background: #f3f5f3;
+  font-family: "Microsoft YaHei", "PingFang SC", Arial, sans-serif;
+  font-synthesis: none;
+  letter-spacing: 0;
+  --brand: #176a4a;
+  --brand-dark: #105039;
+  --border: #dce1dd;
+  --muted: #69726c;
+  --surface: #ffffff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  min-width: 1024px;
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  min-height: 100vh;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+.admin-shell {
+  min-height: 100vh;
+  padding-left: 216px;
+}
+
+.admin-sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 10;
+  display: flex;
+  width: 216px;
+  flex-direction: column;
+  border-right: 1px solid #343a36;
+  background: #242a26;
+  color: #f4f7f5;
+}
+
+.brand-block {
+  display: flex;
+  min-height: 72px;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid #3b423d;
+}
+
+.brand-mark {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  place-items: center;
+  border-radius: 6px;
+  background: var(--brand);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.brand-block strong,
+.brand-block span {
+  display: block;
+}
+
+.brand-block strong {
+  font-size: 15px;
+}
+
+.brand-block div > span {
+  margin-top: 3px;
+  color: #aeb7b1;
+  font-size: 12px;
+}
+
+.side-navigation {
+  display: grid;
+  gap: 3px;
+  padding: 12px 10px;
+}
+
+.nav-item {
+  display: flex;
+  height: 40px;
+  align-items: center;
+  gap: 11px;
+  padding: 0 12px;
+  border-radius: 5px;
+  color: #c9d0cb;
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.nav-item:hover {
+  background: #303732;
+  color: #fff;
+}
+
+.nav-item.router-link-active {
+  background: #e5f0e9;
+  color: var(--brand-dark);
+  font-weight: 600;
+}
+
+.deployment-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding: 18px 22px;
+  color: #aeb7b1;
+  font-size: 12px;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #45b77a;
+}
+
+.admin-content {
+  min-height: 100vh;
+}
+
+.content-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  height: 56px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.96);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.draft-note {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.content-body {
+  padding: 20px 24px;
+}
+
+.placeholder-view {
+  min-height: 420px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.placeholder-view h1 {
+  margin: 0;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  font-size: 17px;
+}
+
+.login-page {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 32px;
+  background: #edf0ed;
+}
+
+.login-panel {
+  width: min(392px, 100%);
+  padding: 30px 32px 32px;
+  border: 1px solid #d7ddd9;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 12px 28px rgba(26, 36, 29, 0.08);
+}
+
+.login-heading {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  margin-bottom: 28px;
+}
+
+.login-heading h1 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.4;
+}
+
+.login-heading p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.login-panel .el-form-item {
+  margin-bottom: 18px;
+}
+
+.login-panel .el-form-item__label {
+  color: #343b36;
+  font-size: 13px;
+}
+
+.login-panel .el-input__wrapper,
+.login-panel .el-button {
+  border-radius: 5px;
+}
+
+.login-panel .el-input__wrapper {
+  min-height: 40px;
+}
+
+.login-submit {
+  width: 100%;
+  height: 40px;
+  margin-top: 4px;
+}
+
+.login-panel .el-button--primary {
+  --el-button-bg-color: var(--brand);
+  --el-button-border-color: var(--brand);
+  --el-button-hover-bg-color: var(--brand-dark);
+  --el-button-hover-border-color: var(--brand-dark);
+}
+
+.login-error {
+  margin: -4px 0 14px;
+  color: #bd2f2f;
+  font-size: 13px;
+}
