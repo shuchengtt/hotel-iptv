@@ -319,27 +319,27 @@ git commit -m "前端：实现统一发布与版本记录"
 - Test: `apps/admin-web/src/views/TerminalsView.spec.ts`
 - Test: `apps/admin-web/src/views/AccountView.spec.ts`
 
-- [ ] **Step 1: Write failing monitoring tests**
+- [x] **Step 1: Write failing monitoring tests**
 
 Cover online/offline channel totals, FFmpeg restart/error visibility, registered/online terminal totals, terminal app/config versions, last-seen time and manual refresh. Cover logout and password change with current password, matching new-password confirmation and session invalidation. Assert upstream secrets are absent from rendered diagnostics.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `pnpm --dir apps/admin-web vitest run src/views/DashboardView.spec.ts src/views/TerminalsView.spec.ts src/views/AccountView.spec.ts`
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implement operational views**
+- [x] **Step 3: Implement operational views**
 
 Use small metric blocks followed by full-width status tables. Refresh every 10 seconds while visible, stop polling when hidden, and expose log tails in a drawer with copy and refresh icon controls. Keep account security as a compact form and return to login after password change or logout.
 
-- [ ] **Step 4: Verify monitoring views**
+- [x] **Step 4: Verify monitoring views**
 
 Run: `pnpm --dir apps/admin-web vitest run src/views/DashboardView.spec.ts src/views/TerminalsView.spec.ts src/views/AccountView.spec.ts`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit monitoring**
+- [x] **Step 5: Commit monitoring**
 
 ```powershell
 git add apps/admin-web/src/views/DashboardView.vue apps/admin-web/src/views/TerminalsView.vue apps/admin-web/src/views/*.spec.ts

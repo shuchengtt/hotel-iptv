@@ -75,6 +75,22 @@ export const useAuthStore = defineStore('auth', () => {
     return restorePromise
   }
 
+  async function logout(): Promise<void> {
+    try {
+      await http.post('/auth/logout')
+    } finally {
+      clearSession()
+    }
+  }
+
+  async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    await http.post('/auth/password', {
+      current_password: currentPassword,
+      new_password: newPassword,
+    })
+    clearSession()
+  }
+
   return {
     admin,
     csrfToken,
@@ -83,5 +99,7 @@ export const useAuthStore = defineStore('auth', () => {
     clearSession,
     login,
     restoreSession,
+    logout,
+    changePassword,
   }
 })

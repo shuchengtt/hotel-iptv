@@ -13,6 +13,9 @@ import HotelView from '@/views/HotelView.vue'
 import ChannelsView from '@/views/ChannelsView.vue'
 import AnnouncementsView from '@/views/AnnouncementsView.vue'
 import PublishHistoryView from '@/views/PublishHistoryView.vue'
+import DashboardView from '@/views/DashboardView.vue'
+import TerminalsView from '@/views/TerminalsView.vue'
+import AccountView from '@/views/AccountView.vue'
 
 const protectedPages = [
   { path: 'dashboard', name: 'dashboard', title: '运行概览' },
@@ -25,10 +28,13 @@ const protectedPages = [
 ] as const
 
 const pageComponents = {
+  dashboard: DashboardView,
   hotel: HotelView,
   channels: ChannelsView,
   announcements: AnnouncementsView,
   'publish-history': PublishHistoryView,
+  terminals: TerminalsView,
+  account: AccountView,
 } as const
 
 export function createAppRouter(
