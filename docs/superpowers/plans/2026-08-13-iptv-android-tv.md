@@ -97,27 +97,27 @@ REST calls: `POST /api/v1/terminal/register`, `POST /api/v1/terminal/heartbeat`,
 - Create: `apps/android-tv/app/src/main/java/com/example/iptv/ui/IptvApp.kt`
 - Test: `apps/android-tv/app/src/test/java/com/example/iptv/ui/NavigationTest.kt`
 
-- [ ] **Step 1: Write the failing navigation test**
+- [x] **Step 1: Write the failing navigation test**
 
 Assert route definitions for setup, welcome, live TV, hotel information, announcement list and announcement detail, with welcome as the configured post-registration start route.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest --tests *NavigationTest`
 
 Expected: FAIL because the Android project and routes are absent.
 
-- [ ] **Step 3: Implement the project shell**
+- [x] **Step 3: Implement the project shell**
 
 Configure TV launcher intent, landscape orientation, internet/network-state permissions, Compose navigation and a non-touch application frame. Keep the setup decision outside the visual routes: missing server URL opens setup, otherwise registration begins before welcome.
 
-- [ ] **Step 4: Verify bootstrap**
+- [x] **Step 4: Verify bootstrap**
 
 Run: `apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest --tests *NavigationTest`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit project shell**
+- [x] **Step 5: Commit project shell**
 
 ```powershell
 git add apps/android-tv
