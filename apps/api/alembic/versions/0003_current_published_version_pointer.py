@@ -47,6 +47,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute(
+        "DROP TRIGGER prevent_published_version_mutation ON published_versions"
+    )
+    op.execute(
         "ALTER TABLE published_versions "
         "ADD COLUMN is_current boolean NOT NULL DEFAULT false"
     )
@@ -66,3 +69,10 @@ def downgrade() -> None:
         postgresql_where="is_current",
     )
     op.drop_table("current_published_version")
+    op.execute(
+        """
+        CREATE TRIGGER prevent_published_version_mutation
+        BEFORE UPDATE OR DELETE ON published_versions
+        FOR EACH ROW EXECUTE FUNCTION prevent_published_version_mutation();
+        """
+    )
