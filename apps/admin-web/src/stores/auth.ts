@@ -19,6 +19,7 @@ export const useAuthStore = defineStore('auth', () => {
   const admin = ref<AdminIdentity | null>(null)
   const csrfToken = ref<string | null>(null)
   const restoring = ref(false)
+  let restorePromise: Promise<boolean> | null = null
 
   const isAuthenticated = computed(() => admin.value !== null)
 
@@ -45,25 +46,33 @@ export const useAuthStore = defineStore('auth', () => {
     applySession(data)
   }
 
-  async function restoreSession(): Promise<boolean> {
+  function restoreSession(): Promise<boolean> {
     if (isAuthenticated.value) {
-      return true
+      return Promise.resolve(true)
+    }
+
+    if (restorePromise) {
+      return restorePromise
     }
 
     restoring.value = true
-    try {
-      const { data } = await http.get<SessionResponse>('/auth/session')
-      applySession(data)
-      return true
-    } catch (error: unknown) {
-      clearSession()
-      if (axios.isAxiosError(error) && error.response?.status === 401) {
-        return false
+    restorePromise = (async () => {
+      try {
+        const { data } = await http.get<SessionResponse>('/auth/session')
+        applySession(data)
+        return true
+      } catch (error: unknown) {
+        clearSession()
+        if (axios.isAxiosError(error) && error.response?.status === 401) {
+          return false
+        }
+        throw error
+      } finally {
+        restoring.value = false
+        restorePromise = null
       }
-      throw error
-    } finally {
-      restoring.value = false
-    }
+    })()
+    return restorePromise
   }
 
   return {

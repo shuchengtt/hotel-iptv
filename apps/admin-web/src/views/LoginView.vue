@@ -15,7 +15,23 @@ const password = ref('')
 const errorMessage = ref('')
 const submitting = ref(false)
 
+function getSafeRedirect(): string {
+  const redirect = route.query.redirect
+  if (typeof redirect !== 'string' || !redirect.startsWith('/') || redirect.startsWith('//')) {
+    return '/dashboard'
+  }
+
+  const target = router.resolve(redirect)
+  return target.matched.some((record) => record.meta.requiresAuth)
+    ? target.fullPath
+    : '/dashboard'
+}
+
 async function submit(): Promise<void> {
+  if (submitting.value) {
+    return
+  }
+
   if (!username.value.trim() || !password.value) {
     errorMessage.value = '请输入用户名和密码'
     return
@@ -25,10 +41,7 @@ async function submit(): Promise<void> {
   submitting.value = true
   try {
     await auth.login(username.value.trim(), password.value)
-    const redirect = typeof route.query.redirect === 'string'
-      ? route.query.redirect
-      : '/dashboard'
-    await router.replace(redirect)
+    await router.replace(getSafeRedirect())
   } catch (error: unknown) {
     if (axios.isAxiosError(error) && error.response?.status === 401) {
       errorMessage.value = '用户名或密码错误'
