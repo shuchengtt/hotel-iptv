@@ -51,11 +51,7 @@ fun AnnouncementListScreen(
             Text("酒店公告", color = Color.White, fontSize = 38.sp)
             Button(
                 onClick = onBack,
-                modifier = if (announcements.isEmpty()) {
-                    Modifier.focusRequester(initialFocus).tvFocusBorder()
-                } else {
-                    Modifier.tvFocusBorder()
-                },
+                modifier = Modifier.focusRequester(initialFocus).tvFocusBorder(),
             ) { Text("返回") }
         }
         if (announcements.isEmpty()) {
@@ -63,11 +59,7 @@ fun AnnouncementListScreen(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(announcements, key = { it.id }) { item ->
-                    val modifier = if (item.id == announcements.first().id) {
-                        Modifier.fillMaxWidth().focusRequester(initialFocus).tvFocusBorder()
-                    } else {
-                        Modifier.fillMaxWidth().tvFocusBorder()
-                    }
+                    val modifier = Modifier.fillMaxWidth().tvFocusBorder()
                     Button(onClick = { onOpen(item.id) }, modifier = modifier) {
                         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                             Text(item.title, fontSize = 23.sp)

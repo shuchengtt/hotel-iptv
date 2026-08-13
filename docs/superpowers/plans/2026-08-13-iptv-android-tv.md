@@ -206,21 +206,21 @@ git commit -m "电视端：实现已发布配置缓存与主动更新"
 - Test: `apps/android-tv/app/src/test/java/com/example/iptv/ui/ContentFilteringTest.kt`
 - Test: `apps/android-tv/app/src/androidTest/java/com/example/iptv/ContentNavigationTest.kt`
 
-- [ ] **Step 1: Write failing content and focus tests**
+- [x] **Step 1: Write failing content and focus tests**
 
 Assert announcements appear only when enabled and `startsAt <= now < endsAt`; welcome renders hotel identity and entry commands; D-pad focus order is deterministic; Back from detail returns to the announcement list.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest --tests *ContentFilteringTest`
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implement content screens**
+- [x] **Step 3: Implement content screens**
 
 Use the hotel logo/gallery as primary visual content with readable 10-foot typography. Welcome exposes four stable entries: `电视直播`, `酒店介绍`, `酒店公告`, `刷新配置`. List announcements by newest active start time; details support D-pad scrolling.
 
-- [ ] **Step 4: Verify unit and emulator navigation**
+- [x] **Step 4: Verify unit and emulator navigation**
 
 ```powershell
 apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest --tests *ContentFilteringTest
@@ -229,7 +229,7 @@ apps/android-tv/gradlew.bat -p apps/android-tv connectedDebugAndroidTest -Pandro
 
 Expected: PASS on a 1920x1080 TV emulator.
 
-- [ ] **Step 5: Commit content screens**
+- [x] **Step 5: Commit content screens**
 
 ```powershell
 git add apps/android-tv/app/src/main/java/com/example/iptv/ui apps/android-tv/app/src/test apps/android-tv/app/src/androidTest
@@ -244,21 +244,21 @@ git commit -m "电视端：实现欢迎页酒店介绍与公告"
 - Test: `apps/android-tv/app/src/test/java/com/example/iptv/player/PlayerControllerTest.kt`
 - Test: `apps/android-tv/app/src/androidTest/java/com/example/iptv/LiveTvNavigationTest.kt`
 
-- [ ] **Step 1: Write failing player-state tests**
+- [x] **Step 1: Write failing player-state tests**
 
 Cover RTSP URL assembly, forced TCP transport, channel up/down wrapping, numeric selection with a two-second commit timeout, OK channel-list toggle, Back returning to welcome, retry after a playback error and player release when leaving the screen.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest --tests *PlayerControllerTest`
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implement player and live UI**
+- [x] **Step 3: Implement player and live UI**
 
 Create one ExoPlayer instance per live-screen lifecycle with `RtspMediaSource.Factory().setForceUseRtpTcp(true)`. Show channel number/name briefly after switching, a left channel list on OK, and explicit `正在连接`, `信号中断` and `重试` states without resizing the video surface.
 
-- [ ] **Step 4: Verify controls on emulator**
+- [x] **Step 4: Verify controls on emulator**
 
 ```powershell
 apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest --tests *PlayerControllerTest
@@ -267,7 +267,7 @@ apps/android-tv/gradlew.bat -p apps/android-tv connectedDebugAndroidTest -Pandro
 
 Expected: PASS; packet inspection during integration later confirms TCP-only RTP transport.
 
-- [ ] **Step 5: Commit live playback**
+- [x] **Step 5: Commit live playback**
 
 ```powershell
 git add apps/android-tv/app/src/main/java/com/example/iptv/player apps/android-tv/app/src/main/java/com/example/iptv/ui/LiveTvScreen.kt apps/android-tv/app/src/test apps/android-tv/app/src/androidTest
@@ -282,27 +282,27 @@ git commit -m "电视端：实现RTSP TCP直播与完整遥控操作"
 - Modify: `apps/android-tv/app/src/main/java/com/example/iptv/ui/*.kt`
 - Test: `apps/android-tv/app/src/androidTest/java/com/example/iptv/FocusTraversalTest.kt`
 
-- [ ] **Step 1: Write failing focus and offline tests**
+- [x] **Step 1: Write failing focus and offline tests**
 
 Navigate every screen using only key events; assert a visible focus indicator at each step, no focus trap, safe Back behavior, stale-config status without blocking content, and a recovery route when neither server nor cache is available.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `apps/android-tv/gradlew.bat -p apps/android-tv connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.iptv.FocusTraversalTest`
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implement shared TV focus styling and states**
+- [x] **Step 3: Implement shared TV focus styling and states**
 
 Use stable item dimensions, high-contrast focus borders and focus restoration when returning from detail/live screens. Provide `重新连接` and `修改服务器地址` only on the unavailable screen; stale cached content remains directly usable.
 
-- [ ] **Step 4: Verify TV-only operation**
+- [x] **Step 4: Verify TV-only operation**
 
 Run: `apps/android-tv/gradlew.bat -p apps/android-tv connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.iptv.FocusTraversalTest`
 
 Expected: PASS without touch or mouse input.
 
-- [ ] **Step 5: Commit focus behavior**
+- [x] **Step 5: Commit focus behavior**
 
 ```powershell
 git add apps/android-tv/app/src/main/java/com/example/iptv/ui apps/android-tv/app/src/androidTest/java/com/example/iptv/FocusTraversalTest.kt
@@ -317,21 +317,21 @@ git commit -m "电视端：完善遥控焦点与离线状态"
 - Modify: `apps/android-tv/app/build.gradle.kts`
 - Test: `apps/android-tv/app/src/test/java/com/example/iptv/boot/BootReceiverTest.kt`
 
-- [ ] **Step 1: Write the failing boot test**
+- [x] **Step 1: Write the failing boot test**
 
 Assert the receiver reacts to `BOOT_COMPLETED`, launches `MainActivity` with new-task flags, and does nothing for unrelated broadcasts. Verify manifest receiver export and permission declarations.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest --tests *BootReceiverTest`
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implement boot startup and release metadata**
+- [x] **Step 3: Implement boot startup and release metadata**
 
 Add the boot receiver and ensure startup follows the normal setup/register/cache path. Configure a debug-installable demo APK and a release signing configuration sourced only from environment variables.
 
-- [ ] **Step 4: Run complete Android verification**
+- [x] **Step 4: Run complete Android verification**
 
 ```powershell
 apps/android-tv/gradlew.bat -p apps/android-tv testDebugUnitTest lintDebug assembleDebug
@@ -341,7 +341,7 @@ adb shell am broadcast -a android.intent.action.BOOT_COMPLETED
 
 Expected: unit/lint/instrumentation checks PASS; after the broadcast the app opens and reaches setup or welcome as appropriate; APK exists under `app/build/outputs/apk/debug/`.
 
-- [ ] **Step 5: Commit boot and package support**
+- [x] **Step 5: Commit boot and package support**
 
 ```powershell
 git add apps/android-tv

@@ -4,8 +4,10 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -43,10 +45,16 @@ class ConfigSocket(
                 if (!closedByCollector.get()) close(t)
             }
         })
+        val pingJob = launch {
+            while (true) {
+                delay(30_000)
+                if (!socket.send("{\"type\":\"ping\"}")) break
+            }
+        }
         awaitClose {
+            pingJob.cancel()
             closedByCollector.set(true)
             socket.close(1000, "client closing")
         }
     }
 }
-
