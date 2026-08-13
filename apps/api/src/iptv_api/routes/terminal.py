@@ -1,0 +1,263 @@
+import json
+from datetime import UTC, datetime
+from typing import Annotated
+from uuid import UUID
+
+import asyncio
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from iptv_api.dependencies import get_db_session, session_factory
+from iptv_api.config import Settings
+from iptv_api.models import Asset, Terminal
+from iptv_api.services.assets import safe_asset_path
+from iptv_api.services.terminal_config import (
+    TerminalConfigurationUnavailable,
+    authenticate_terminal,
+    config_etag,
+    current_published_version,
+    project_terminal_configuration,
+    register_terminal,
+    update_terminal_heartbeat,
+)
+
+
+router = APIRouter(prefix="/api/v1/terminal", tags=["terminal"])
+websocket_router = APIRouter(tags=["terminal-websocket"])
+
+
+class RegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    installation_id: str = Field(min_length=1, max_length=255)
+    app_version: str = Field(min_length=1, max_length=64)
+
+    @field_validator("installation_id", "app_version")
+    @classmethod
+    def strip_non_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("不能为空")
+        return value
+
+
+class HeartbeatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    android_version: str = Field(min_length=1, max_length=64)
+    app_version: str = Field(min_length=1, max_length=64)
+    current_channel_id: UUID | None = None
+    configuration_version: int | None = Field(default=None, ge=1)
+
+    @field_validator("android_version", "app_version")
+    @classmethod
+    def strip_version(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("不能为空")
+        return value
+
+
+def request_ip(request: Request) -> str | None:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
+    if forwarded:
+        return forwarded[:64]
+    return request.client.host[:64] if request.client is not None else None
+
+
+def get_terminal_settings() -> Settings:
+    return Settings()
+
+
+async def require_terminal(
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    authorization: Annotated[str | None, Header()] = None,
+    x_device_id: Annotated[str | None, Header(alias="X-Device-Id")] = None,
+) -> Terminal:
+    unauthorized = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="终端凭据无效",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    if authorization is None or x_device_id is None:
+        raise unauthorized
+    scheme, separator, token = authorization.partition(" ")
+    if separator != " " or scheme.lower() != "bearer" or not token:
+        raise unauthorized
+    try:
+        device_id = UUID(x_device_id)
+    except ValueError:
+        raise unauthorized from None
+    terminal = await authenticate_terminal(db, device_id=device_id, token=token)
+    if terminal is None:
+        raise unauthorized
+    return terminal
+
+
+def unavailable_configuration() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail={
+            "code": "configuration_not_published",
+            "message": "暂无已发布配置，请稍后重试",
+            "retryable": True,
+        },
+        headers={"Retry-After": "5"},
+    )
+
+
+@router.post("/register")
+async def register(
+    payload: RegisterRequest,
+    request: Request,
+    response: Response,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, object]:
+    terminal, token = await register_terminal(
+        db,
+        installation_id=payload.installation_id,
+        app_version=payload.app_version,
+        ip_address=request_ip(request),
+    )
+    if token is None:
+        response.status_code = status.HTTP_200_OK
+        return {"device_id": str(terminal.id), "already_registered": True}
+    response.status_code = status.HTTP_201_CREATED
+    return {
+        "device_id": str(terminal.id),
+        "token": token,
+        "already_registered": False,
+    }
+
+
+@router.get("/config")
+async def configuration(
+    request: Request,
+    _: Annotated[Terminal, Depends(require_terminal)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_terminal_settings)],
+    if_none_match: Annotated[str | None, Header(alias="If-None-Match")] = None,
+):
+    version = await current_published_version(db)
+    if version is None:
+        raise unavailable_configuration()
+    etag = config_etag(version.version)
+    if if_none_match == etag:
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+    try:
+        payload = await project_terminal_configuration(
+            db,
+            version,
+            api_base_url=str(request.base_url).rstrip("/"),
+            request_host=request.url.hostname or "",
+            settings=settings,
+        )
+    except TerminalConfigurationUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "configuration_invalid", "message": str(exc), "retryable": True},
+            headers={"Retry-After": "5"},
+        ) from None
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False),
+        media_type="application/json",
+        headers={"ETag": etag, "Cache-Control": "private, no-cache"},
+    )
+
+
+@router.get("/version")
+async def configuration_version(
+    _: Annotated[Terminal, Depends(require_terminal)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, object]:
+    version = await current_published_version(db)
+    if version is None:
+        raise unavailable_configuration()
+    return {"version": version.version, "etag": config_etag(version.version)}
+
+
+@router.post("/heartbeat")
+async def heartbeat(
+    payload: HeartbeatRequest,
+    request: Request,
+    terminal: Annotated[Terminal, Depends(require_terminal)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, str]:
+    try:
+        await update_terminal_heartbeat(
+            db,
+            terminal,
+            ip_address=request_ip(request),
+            android_version=payload.android_version,
+            app_version=payload.app_version,
+            current_channel_id=payload.current_channel_id,
+            configuration_version=payload.configuration_version,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from None
+    return {"status": "ok", "server_time": datetime.now(UTC).isoformat()}
+
+
+@router.get("/assets/{storage_key}", name="terminal_asset")
+async def terminal_asset(
+    storage_key: str,
+    _: Annotated[Terminal, Depends(require_terminal)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_terminal_settings)],
+):
+    asset = await db.scalar(select(Asset).where(Asset.storage_key == storage_key))
+    if asset is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="资源不存在")
+    path = safe_asset_path(settings.assets_dir, asset.storage_key)
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="资源不存在")
+    return FileResponse(path, media_type=asset.content_type, filename=asset.original_filename)
+
+
+@websocket_router.websocket("/ws/terminal")
+async def terminal_websocket(
+    websocket: WebSocket,
+    device_id: UUID,
+    token: str,
+) -> None:
+    async with session_factory() as db:
+        terminal = await authenticate_terminal(db, device_id=device_id, token=token)
+    if terminal is None:
+        await websocket.close(code=1008, reason="终端凭据无效")
+        return
+
+    hub = websocket.app.state.ws_hub
+    await websocket.accept()
+    await hub.add(websocket)
+    try:
+        while True:
+            try:
+                message = await asyncio.wait_for(
+                    websocket.receive_json(),
+                    timeout=hub.receive_timeout_seconds,
+                )
+            except TimeoutError:
+                await websocket.close(code=1001, reason="终端连接超时")
+                return
+            if isinstance(message, dict) and message.get("type") == "ping":
+                await websocket.send_json({"type": "pong"})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await hub.remove(websocket)

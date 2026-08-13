@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 from iptv_api.routes.admin_auth import router as admin_auth_router
 from iptv_api.routes.admin_content import router as admin_content_router
 from iptv_api.routes.admin_publish import router as admin_publish_router
+from iptv_api.routes.terminal import router as terminal_router
+from iptv_api.routes.terminal import websocket_router as terminal_websocket_router
 from iptv_api.dependencies import session_factory
 from iptv_api.services.mediamtx import MediaMtxClient
 from iptv_api.services.streams import StreamManager, load_current_stream_specs
@@ -33,6 +35,8 @@ app = FastAPI(title="酒店 IPTV API", version="1.0.0")
 app.include_router(admin_auth_router)
 app.include_router(admin_content_router)
 app.include_router(admin_publish_router)
+app.include_router(terminal_router)
+app.include_router(terminal_websocket_router)
 app.router.lifespan_context = lifespan
 
 

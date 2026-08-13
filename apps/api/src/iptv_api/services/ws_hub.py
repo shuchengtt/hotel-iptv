@@ -8,12 +8,22 @@ class JsonConnection(Protocol):
 
 
 class WsHub:
-    def __init__(self, *, send_timeout_seconds: float = 5.0) -> None:
+    def __init__(
+        self,
+        *,
+        send_timeout_seconds: float = 5.0,
+        receive_timeout_seconds: float = 90.0,
+    ) -> None:
         self._connections: set[JsonConnection] = set()
         self._lock = asyncio.Lock()
         self._broadcast_lock = asyncio.Lock()
         self._send_timeout_seconds = send_timeout_seconds
+        self.receive_timeout_seconds = receive_timeout_seconds
         self._latest_config_version = 0
+
+    @property
+    def connection_count(self) -> int:
+        return len(self._connections)
 
     async def add(self, connection: JsonConnection) -> None:
         async with self._lock:
@@ -32,13 +42,18 @@ class WsHub:
             )
             if isinstance(version, int) and version <= self._latest_config_version:
                 return
+            public_event = (
+                {"type": "config_published", "version": version}
+                if isinstance(version, int)
+                else dict(event)
+            )
             async with self._lock:
                 connections = tuple(self._connections)
             if connections:
                 results = await asyncio.gather(
                     *(
                         asyncio.wait_for(
-                            connection.send_json(event),
+                            connection.send_json(public_event),
                             timeout=self._send_timeout_seconds,
                         )
                         for connection in connections
