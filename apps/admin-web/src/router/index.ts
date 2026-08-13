@@ -12,6 +12,7 @@ import PlaceholderView from '@/views/PlaceholderView.vue'
 import HotelView from '@/views/HotelView.vue'
 import ChannelsView from '@/views/ChannelsView.vue'
 import AnnouncementsView from '@/views/AnnouncementsView.vue'
+import PublishHistoryView from '@/views/PublishHistoryView.vue'
 
 const protectedPages = [
   { path: 'dashboard', name: 'dashboard', title: '运行概览' },
@@ -27,6 +28,7 @@ const pageComponents = {
   hotel: HotelView,
   channels: ChannelsView,
   announcements: AnnouncementsView,
+  'publish-history': PublishHistoryView,
 } as const
 
 export function createAppRouter(

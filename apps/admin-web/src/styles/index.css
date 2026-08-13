@@ -158,7 +158,137 @@ input {
 }
 
 .content-body {
-  padding: 20px 24px;
+  padding: 20px 24px 94px;
+}
+
+.publish-bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 216px;
+  z-index: 8;
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(360px, auto) auto;
+  min-height: 64px;
+  align-items: center;
+  gap: 22px;
+  padding: 9px 24px;
+  border-top: 1px solid #cfd6d1;
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: 0 -5px 18px rgba(27, 38, 31, 0.07);
+}
+
+.publish-state {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  color: #465049;
+}
+
+.publish-state > .el-icon {
+  flex: 0 0 auto;
+  font-size: 20px;
+}
+
+.publish-state strong,
+.publish-state span {
+  display: block;
+}
+
+.publish-state strong {
+  overflow: hidden;
+  color: #273029;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.publish-state span {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.publish-success-icon { color: #23845b; }
+.publish-error-icon,
+.publish-state .publish-error { color: #b52c2c; }
+
+.publish-progress {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  color: #909792;
+  font-size: 11px;
+}
+
+.publish-progress span {
+  position: relative;
+}
+
+.publish-progress span:not(:last-child)::after {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 6px);
+  width: 6px;
+  height: 1px;
+  background: #cbd0cc;
+  content: '';
+}
+
+.publish-progress .active {
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.publish-bar .el-button--primary {
+  --el-button-bg-color: var(--brand);
+  --el-button-border-color: var(--brand);
+}
+
+.history-table {
+  min-width: 760px;
+}
+
+.history-table-head,
+.history-table-row {
+  display: grid;
+  grid-template-columns: 90px 140px 170px 220px minmax(200px, 1fr);
+  min-height: 54px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+}
+
+.history-table-head {
+  min-height: 42px;
+  border-bottom: 1px solid var(--border);
+  background: #f7f9f7;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.history-table-row {
+  border-bottom: 1px solid #e9edea;
+  color: #3e4741;
+  font-size: 12px;
+}
+
+.history-status {
+  width: fit-content;
+  padding: 3px 7px;
+  border: 1px solid;
+  border-radius: 4px;
+}
+
+.history-status.success { border-color: #a7ceb8; background: #eaf5ef; color: #176a4a; }
+.history-status.failed { border-color: #e0b0b0; background: #fff2f2; color: #b52c2c; }
+
+.history-message {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .placeholder-view {

@@ -282,27 +282,27 @@ git commit -m "前端：实现定时公告草稿管理"
 - Test: `apps/admin-web/src/components/PublishBar.spec.ts`
 - Test: `apps/admin-web/src/views/PublishHistoryView.spec.ts`
 
-- [ ] **Step 1: Write failing publish tests**
+- [x] **Step 1: Write failing publish tests**
 
 Assert that dirty sections appear in the persistent publish bar; publish requires confirmation; one click sends one request; concurrent clicks are blocked; success clears dirty state and displays the returned version; failure preserves draft state and previous published version.
 
-- [ ] **Step 2: Confirm failure**
+- [x] **Step 2: Confirm failure**
 
 Run: `pnpm --dir apps/admin-web vitest run src/components/PublishBar.spec.ts src/views/PublishHistoryView.spec.ts`
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implement publish and history UI**
+- [x] **Step 3: Implement publish and history UI**
 
 Render progress stages `校验配置`, `检测信号源`, `切换直播流`, `通知终端`. Show backend field errors next to their sections and a compact history table with version, actor, time, changed sections and result.
 
-- [ ] **Step 4: Verify atomic UI semantics**
+- [x] **Step 4: Verify atomic UI semantics**
 
 Run: `pnpm --dir apps/admin-web vitest run src/components/PublishBar.spec.ts src/views/PublishHistoryView.spec.ts`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit publish flow**
+- [x] **Step 5: Commit publish flow**
 
 ```powershell
 git add apps/admin-web/src/components/PublishBar.vue apps/admin-web/src/views/PublishHistoryView.vue apps/admin-web/src/components/PublishBar.spec.ts apps/admin-web/src/views/PublishHistoryView.spec.ts

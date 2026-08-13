@@ -8,6 +8,7 @@ import {
   OfficeBuilding,
   VideoCamera,
 } from '@element-plus/icons-vue'
+import PublishBar from '@/components/PublishBar.vue'
 
 const navigation = [
   { path: '/dashboard', label: '运行概览', icon: DataBoard },
@@ -57,6 +58,7 @@ const navigation = [
       <section class="content-body">
         <RouterView />
       </section>
+      <PublishBar />
     </main>
   </div>
 </template>
