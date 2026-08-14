@@ -774,6 +774,42 @@ input {
   opacity: 0.35;
 }
 
+.channel-preview-dialog .el-dialog__body {
+  padding-top: 8px;
+}
+
+.channel-preview-surface {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #101311;
+}
+
+.channel-preview-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.channel-preview-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  padding: 24px;
+  place-items: center;
+  background: rgb(16 19 17 / 88%);
+  color: #f5f7f5;
+  font-size: 14px;
+  text-align: center;
+}
+
+.channel-preview-status-error {
+  color: #ffd6d6;
+}
+
 .stream-badge {
   display: inline-flex;
   width: fit-content;
