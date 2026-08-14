@@ -32,6 +32,17 @@ describe('管理端登录和会话边界', () => {
     http.defaults.adapter = undefined
   })
 
+  it('显示统一的 IPTV 品牌图标', async () => {
+    const router = createAppRouter()
+    await router.push('/login')
+    await router.isReady()
+    const wrapper = mount(LoginView, {
+      global: { plugins: [ElementPlus, router] },
+    })
+
+    expect(wrapper.get('[data-test="brand-logo"]').attributes('src')).toBe('/brand/iptv-logo.png')
+  })
+
   it('登录成功后仅在内存保存 CSRF，并进入仪表盘', async () => {
     let loginRequests = 0
     http.defaults.adapter = async (config) => {

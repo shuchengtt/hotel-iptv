@@ -59,16 +59,14 @@ input {
 }
 
 .brand-mark {
-  display: grid;
+  display: block;
   width: 36px;
   height: 36px;
   flex: 0 0 36px;
-  place-items: center;
+  padding: 2px;
   border-radius: 6px;
-  background: var(--brand);
-  color: #fff;
-  font-size: 13px;
-  font-weight: 700;
+  background: #f4f7f8;
+  object-fit: contain;
 }
 
 .brand-block strong,

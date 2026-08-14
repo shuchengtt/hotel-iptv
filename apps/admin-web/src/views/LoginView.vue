@@ -60,7 +60,13 @@ async function submit(): Promise<void> {
   <main class="login-page">
     <section class="login-panel" aria-labelledby="login-title">
       <div class="login-heading">
-        <span class="brand-mark" aria-hidden="true">IP</span>
+        <img
+          class="brand-mark"
+          src="/brand/iptv-logo.png"
+          alt=""
+          aria-hidden="true"
+          data-test="brand-logo"
+        >
         <div>
           <h1 id="login-title">酒店 IPTV 管理端</h1>
           <p>单酒店内容与直播运维</p>

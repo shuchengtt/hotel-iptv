@@ -25,7 +25,12 @@ const navigation = [
   <div class="admin-shell">
     <aside class="admin-sidebar" aria-label="主导航">
       <div class="brand-block">
-        <span class="brand-mark" aria-hidden="true">IP</span>
+        <img
+          class="brand-mark"
+          src="/brand/iptv-logo.png"
+          alt=""
+          aria-hidden="true"
+        >
         <div>
           <strong>酒店 IPTV</strong>
           <span>管理控制台</span>
