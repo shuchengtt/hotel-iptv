@@ -54,7 +54,7 @@ class HttpTerminalApi(
         .readTimeout(12, TimeUnit.SECONDS)
         .build(),
     private val json: Json = Json { ignoreUnknownKeys = true },
-) : TerminalApi, ConfigGateway {
+) : TerminalApi, ConfigGateway, WeatherGateway {
     override suspend fun register(
         serverUrl: String,
         installationId: String,
@@ -113,6 +113,32 @@ class HttpTerminalApi(
         ).use { response ->
             if (response.code >= 500) throw RetryableConnectionException("心跳服务暂时不可用")
             if (!response.isSuccessful) throw RegistrationRejectedException("终端心跳失败（${response.code}）")
+        }
+    }
+
+    override suspend fun fetchWeather(
+        serverUrl: String,
+        credentials: TerminalCredentials,
+    ): WeatherResponse = withContext(Dispatchers.IO) {
+        execute(
+            authorizedRequest(serverUrl, credentials, "/api/v1/terminal/weather")
+                .get()
+                .build(),
+        ).use { response ->
+            if (response.code >= 500) throw RetryableConnectionException("天气服务暂时不可用")
+            if (!response.isSuccessful) throw RegistrationRejectedException("获取天气失败（${response.code}）")
+            val payload = response.body?.string().orEmpty()
+            val value = runCatching { json.decodeFromString<WeatherResponse>(payload) }
+                .getOrElse { error -> throw RegistrationRejectedException("服务器返回的天气信息无效：${error.message}") }
+            if (value.available && (
+                    value.city.isNullOrBlank() ||
+                    value.condition.isNullOrBlank() ||
+                    value.temperatureC == null
+                )
+            ) {
+                throw RegistrationRejectedException("服务器返回的天气信息不完整")
+            }
+            value
         }
     }
 
