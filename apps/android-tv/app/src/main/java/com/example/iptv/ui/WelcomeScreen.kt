@@ -169,7 +169,8 @@ fun WelcomeScreen(
                     .align(Alignment.End)
                     .widthIn(min = 360.dp, max = 430.dp)
                     .background(Color(0xA61A2026), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 28.dp, vertical = 22.dp),
+                    .padding(horizontal = 28.dp, vertical = 22.dp)
+                    .testTag("home-welcome-panel"),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -197,15 +198,32 @@ fun WelcomeScreen(
                     )
                 }
                 homeAddressOrNull(hotel?.address.orEmpty())?.let { address ->
-                    Text(text = address, color = Color(0xFFE1E5E8), fontSize = 17.sp)
+                    Text(
+                        text = address,
+                        color = Color(0xFFE1E5E8),
+                        fontSize = 17.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("home-address"),
+                    )
                 }
                 hotel?.phone?.takeIf(String::isNotBlank)?.let { phone ->
-                    Text(text = phone, color = Color(0xFFE1E5E8), fontSize = 17.sp)
+                    Text(
+                        text = phone,
+                        color = Color(0xFFE1E5E8),
+                        fontSize = 17.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("home-phone"),
+                    )
                 }
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().height(92.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(92.dp)
+                    .testTag("home-tile-row"),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 HomeTile(

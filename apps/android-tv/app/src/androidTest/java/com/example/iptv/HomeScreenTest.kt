@@ -1,5 +1,6 @@
 package com.example.iptv
 
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -117,8 +118,46 @@ class HomeScreenTest {
         assertTrue("天气状态超出屏幕右侧", statusBounds.right <= rootBounds.right)
     }
 
+    @Test
+    fun longContactContentStaysInsideWelcomePanelAboveBottomTilesAt1280x720() {
+        val address = "地".repeat(500)
+        val phone = "1".repeat(64)
+        setHomeContent(address = address, phone = phone)
+
+        val rootBounds = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val panelBounds = compose.onNodeWithTag("home-welcome-panel")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val addressBounds = compose.onNodeWithTag("home-address")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val phoneBounds = compose.onNodeWithTag("home-phone")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val tileRowBounds = compose.onNodeWithTag("home-tile-row")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+
+        assertEquals(1280f, rootBounds.width, 0.5f)
+        assertEquals(720f, rootBounds.height, 0.5f)
+        assertEquals(2, taggedTextLineCount("home-address"))
+        assertEquals(1, taggedTextLineCount("home-phone"))
+        assertBoundsInside("地址", addressBounds, panelBounds)
+        assertBoundsInside("电话", phoneBounds, panelBounds)
+        assertBoundsInside("欢迎面板", panelBounds, rootBounds)
+        assertTrue("欢迎面板与底部入口重叠", panelBounds.bottom <= tileRowBounds.top)
+        assertTrue("地址与底部入口重叠", addressBounds.bottom <= tileRowBounds.top)
+        assertTrue("电话与底部入口重叠", phoneBounds.bottom <= tileRowBounds.top)
+    }
+
     private fun setHomeContent(
         hotelName: String = "轻语测试酒店",
+        address: String = "南阳市卧龙区演示路 1 号",
+        phone: String = "13812341234",
         weatherState: WeatherState = WeatherState.Ready("南阳", "多云", 9.6, null, false),
         onLive: () -> Unit = {},
         onAnnouncements: () -> Unit = {},
@@ -135,8 +174,8 @@ class HomeScreenTest {
                             name = hotelName,
                             welcomeMessage = "draft message",
                             description = description,
-                            phone = "13812341234",
-                            address = "南阳市卧龙区演示路 1 号",
+                            phone = phone,
+                            address = address,
                         ),
                     ),
                     credentials = null,
@@ -159,5 +198,12 @@ class HomeScreenTest {
             lineCount = results.single().lineCount
         }
         return lineCount
+    }
+
+    private fun assertBoundsInside(label: String, child: Rect, parent: Rect) {
+        assertTrue("$label 超出左边界", child.left >= parent.left)
+        assertTrue("$label 超出上边界", child.top >= parent.top)
+        assertTrue("$label 超出右边界", child.right <= parent.right)
+        assertTrue("$label 超出下边界", child.bottom <= parent.bottom)
     }
 }
