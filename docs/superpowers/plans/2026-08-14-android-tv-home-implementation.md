@@ -215,7 +215,7 @@ async def test_terminal_weather_uses_published_hotel_address(
 
     assert response.status_code == 200
     assert response.json()["city"] == "南阳"
-    assert response.json()["temperature_c"] == 10.0
+    assert response.json()["temperatureC"] == 10.0
     assert service.addresses == ["河南省南阳市卧龙区"]
 ```
 
@@ -238,7 +238,7 @@ async def test_terminal_weather_returns_unavailable_body(terminal_api) -> None:
 `UNAVAILABLE_WEATHER_BODY` is the exact object:
 
 ```json
-{"available": false, "city": null, "condition": null, "temperature_c": null, "observed_at": null, "stale": false}
+{"available": false, "city": null, "weatherText": null, "temperatureC": null, "observedAt": null, "stale": false}
 ```
 
 - [ ] **Step 2: Run route tests and verify RED**
@@ -369,14 +369,14 @@ Expected: compilation fails because weather types do not exist.
 data class WeatherResponse(
     val available: Boolean,
     val city: String? = null,
-    val condition: String? = null,
-    @SerialName("temperature_c") val temperatureC: Double? = null,
-    @SerialName("observed_at") val observedAt: String? = null,
+    @SerialName("weatherText") val condition: String? = null,
+    val temperatureC: Double? = null,
+    val observedAt: String? = null,
     val stale: Boolean = false,
 )
 ```
 
-`HttpTerminalApi.fetchWeather` calls `/api/v1/terminal/weather` through `authorizedRequest`, decodes `WeatherResponse`, converts IO failures to `RetryableConnectionException`, and rejects a response marked available when city, condition, or temperature is absent.
+`HttpTerminalApi.fetchWeather` calls `/api/v1/terminal/weather` through `authorizedRequest`, decodes `WeatherResponse`, converts IO failures to `RetryableConnectionException`, and rejects a response marked available when `city`, `weatherText`, or `temperatureC` is absent.
 
 - [ ] **Step 4: Implement Repository state and scheduling**
 

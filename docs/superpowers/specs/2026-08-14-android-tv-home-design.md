@@ -64,9 +64,10 @@
 {
   "available": true,
   "city": "南阳",
-  "condition": "多云",
-  "temperature_c": 10.0,
-  "observed_at": "2026-08-14T11:20:00+08:00"
+  "weatherText": "多云",
+  "temperatureC": 10.0,
+  "observedAt": "2026-08-14T11:20:00+08:00",
+  "stale": false
 }
 ```
 
