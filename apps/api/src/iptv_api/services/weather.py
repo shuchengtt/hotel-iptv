@@ -191,6 +191,7 @@ class WeatherService:
                 return None
             if location is None:
                 return None
+            now = self._now()
             self._locations[query] = _CachedLocation(
                 location=location, fetched_at=now
             )
@@ -204,5 +205,7 @@ class WeatherService:
         except Exception:
             return replace(cached.snapshot, stale=True) if cached else None
 
-        self._weather[query] = _CachedWeather(snapshot=snapshot, fetched_at=now)
+        self._weather[query] = _CachedWeather(
+            snapshot=snapshot, fetched_at=self._now()
+        )
         return snapshot

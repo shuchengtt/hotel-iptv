@@ -49,6 +49,30 @@ class FakeWeatherProvider:
         )
 
 
+@dataclass
+class DelayedWeatherProvider:
+    clock: MutableClock
+    geocode_delay: timedelta = timedelta(hours=1)
+    current_delay: timedelta = timedelta(hours=1)
+    geocode_calls: int = 0
+    current_calls: int = 0
+
+    async def geocode(self, query: str) -> GeoLocation:
+        self.geocode_calls += 1
+        self.clock.advance(self.geocode_delay)
+        return GeoLocation("南阳", 32.9908, 112.5283)
+
+    async def current(self, location: GeoLocation) -> WeatherSnapshot:
+        self.current_calls += 1
+        self.clock.advance(self.current_delay)
+        return WeatherSnapshot(
+            city=location.city,
+            condition="晴",
+            temperature_c=26.5,
+            observed_at="2026-08-14T00:00:00+00:00",
+        )
+
+
 class FakeUrlOpenResponse:
     def __init__(self, payload: object) -> None:
         self._body = json.dumps(payload).encode("utf-8")
@@ -111,6 +135,28 @@ async def test_service_reuses_location_before_24_hours_and_regeocodes_at_expiry(
     clock.advance(timedelta(minutes=1))
     await service.current("河南省南阳市")
 
+    assert provider.geocode_calls == 2
+
+
+async def test_service_measures_cache_ttls_after_successful_provider_calls() -> None:
+    clock = MutableClock(datetime(2026, 8, 14, tzinfo=UTC))
+    provider = DelayedWeatherProvider(clock)
+    service = WeatherService(provider, now=clock.now)
+
+    await service.current("河南省南阳市")
+    provider.geocode_delay = timedelta()
+    provider.current_delay = timedelta()
+
+    clock.advance(timedelta(minutes=19))
+    await service.current("河南省南阳市")
+    assert provider.current_calls == 1
+
+    clock.advance(timedelta(hours=22, minutes=40))
+    await service.current("河南省南阳市")
+    assert provider.geocode_calls == 1
+
+    clock.advance(timedelta(minutes=1))
+    await service.current("河南省南阳市")
     assert provider.geocode_calls == 2
 
 
