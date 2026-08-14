@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
@@ -82,7 +83,43 @@ class HomeScreenTest {
         compose.runOnIdle { assertTrue(announcementsOpened) }
     }
 
+    @Test
+    fun longTopBarContentStaysSingleLineInsideTheScreenWithoutOverlap() {
+        val hotelName = "南阳国际会议中心酒店贵宾楼".repeat(8)
+        val city = "南阳市卧龙区".repeat(4)
+        val condition = "多云转晴局部阵雨".repeat(4)
+        val status = "$city | $condition 10\u2103 | 11:25"
+        setHomeContent(
+            hotelName = hotelName,
+            weatherState = WeatherState.Ready(city, condition, 9.6, null, false),
+        )
+
+        val hotelNode = compose.onNodeWithTag("home-hotel-name").assertIsDisplayed()
+        val statusNode = compose.onNodeWithTag("home-weather-status").assertIsDisplayed()
+        val rootBounds = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val hotelBounds = hotelNode.fetchSemanticsNode().boundsInRoot
+        val statusBounds = statusNode.fetchSemanticsNode().boundsInRoot
+
+        assertEquals(
+            hotelName,
+            hotelNode.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text]
+                .single().text,
+        )
+        assertEquals(
+            status,
+            statusNode.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text]
+                .single().text,
+        )
+        assertEquals(1, taggedTextLineCount("home-hotel-name"))
+        assertEquals(1, taggedTextLineCount("home-weather-status"))
+        assertTrue("酒店名称与天气状态发生重叠", hotelBounds.right <= statusBounds.left)
+        assertTrue("酒店名称超出屏幕左侧", hotelBounds.left >= rootBounds.left)
+        assertTrue("天气状态超出屏幕右侧", statusBounds.right <= rootBounds.right)
+    }
+
     private fun setHomeContent(
+        hotelName: String = "轻语测试酒店",
+        weatherState: WeatherState = WeatherState.Ready("南阳", "多云", 9.6, null, false),
         onLive: () -> Unit = {},
         onAnnouncements: () -> Unit = {},
     ) {
@@ -95,7 +132,7 @@ class HomeScreenTest {
                         etag = "v1",
                         serverTime = "2026-08-14T03:25:00Z",
                         hotel = HotelContent(
-                            name = "轻语测试酒店",
+                            name = hotelName,
                             welcomeMessage = "draft message",
                             description = description,
                             phone = "13812341234",
@@ -103,14 +140,24 @@ class HomeScreenTest {
                         ),
                     ),
                     credentials = null,
-                    weatherState = MutableStateFlow(
-                        WeatherState.Ready("南阳", "多云", 9.6, null, false),
-                    ),
+                    weatherState = MutableStateFlow(weatherState),
                     clock = { LocalTime.of(11, 25) },
                     onLive = onLive,
                     onAnnouncements = onAnnouncements,
                 )
             }
         }
+    }
+
+    private fun taggedTextLineCount(tag: String): Int {
+        var lineCount = 0
+        compose.onNodeWithTag(tag).performSemanticsAction(
+            SemanticsActions.GetTextLayoutResult,
+        ) { getTextLayoutResult ->
+            val results = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            getTextLayoutResult(results)
+            lineCount = results.single().lineCount
+        }
+        return lineCount
     }
 }

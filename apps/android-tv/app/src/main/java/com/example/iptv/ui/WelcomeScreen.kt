@@ -134,18 +134,33 @@ fun WelcomeScreen(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("WELCOME", color = Color.White, fontSize = 30.sp)
-                    Text(" | ", color = TvFocusColor, fontSize = 25.sp)
-                    Text(hotel?.name ?: "酒店 IPTV", color = Color.White, fontSize = 22.sp)
+                Row(
+                    modifier = Modifier.weight(0.56f).padding(end = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("WELCOME", color = Color.White, fontSize = 30.sp, maxLines = 1)
+                    Text(" | ", color = TvFocusColor, fontSize = 25.sp, maxLines = 1)
+                    Text(
+                        text = hotel?.name ?: "酒店 IPTV",
+                        color = Color.White,
+                        fontSize = 22.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).testTag("home-hotel-name"),
+                    )
                 }
                 Text(
                     text = "${formatHomeWeather(weather)} | ${formatHomeTime(localTime)}",
                     color = Color.White,
                     fontSize = 20.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(0.44f)
+                        .widthIn(max = 360.dp)
+                        .testTag("home-weather-status"),
                 )
             }
 
