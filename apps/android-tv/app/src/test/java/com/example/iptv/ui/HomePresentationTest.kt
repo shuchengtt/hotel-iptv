@@ -1,6 +1,7 @@
 package com.example.iptv.ui
 
 import com.example.iptv.data.WeatherState
+import com.example.iptv.data.TerminalCredentials
 import java.time.LocalTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -44,5 +45,22 @@ class HomePresentationTest {
     fun `blank hotel description is omitted from the home presentation`() {
         assertNull(homeDescriptionOrNull("   \n"))
         assertEquals("酒店简介", homeDescriptionOrNull("酒店简介"))
+    }
+
+    @Test
+    fun `blank hotel address is omitted from the home presentation`() {
+        assertNull(homeAddressOrNull("   \n"))
+        assertEquals("南阳市卧龙区演示路 1 号", homeAddressOrNull("南阳市卧龙区演示路 1 号"))
+    }
+
+    @Test
+    fun `gallery requests wait for terminal credentials`() {
+        val galleryUrls = listOf("https://iptv.example.test/media/lobby.jpg", " ")
+
+        assertEquals(emptyList<String>(), authenticatedGalleryUrls(galleryUrls, null))
+        assertEquals(
+            listOf("https://iptv.example.test/media/lobby.jpg"),
+            authenticatedGalleryUrls(galleryUrls, TerminalCredentials("device-1", "token-1")),
+        )
     }
 }

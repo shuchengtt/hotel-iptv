@@ -60,6 +60,13 @@ fun formatHomeWeather(weatherState: WeatherState): String = when (weatherState) 
 
 fun homeDescriptionOrNull(description: String): String? = description.takeIf(String::isNotBlank)
 
+fun homeAddressOrNull(address: String): String? = address.takeIf(String::isNotBlank)
+
+fun authenticatedGalleryUrls(
+    galleryUrls: List<String>,
+    credentials: TerminalCredentials?,
+): List<String> = if (credentials == null) emptyList() else galleryUrls.filter(String::isNotBlank)
+
 @Composable
 fun WelcomeScreen(
     config: PublishedConfig,
@@ -102,6 +109,9 @@ fun WelcomeScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                homeAddressOrNull(hotel?.address.orEmpty())?.let { address ->
+                    Text(text = address, color = Color(0xFFE1E5E8), fontSize = 21.sp)
+                }
                 Text(
                     text = "${formatHomeWeather(weather)} | ${formatHomeTime(localTime)}",
                     color = Color(0xFFE8ECEF),
@@ -126,16 +136,10 @@ fun HomeBackgroundCarousel(
     galleryUrls: List<String>,
     credentials: TerminalCredentials?,
 ) {
-    val validUrls = remember(galleryUrls) { galleryUrls.filter(String::isNotBlank) }
-    val context = LocalContext.current
-    val headers = remember(credentials) {
-        Headers.Builder().apply {
-            credentials?.let {
-                add("Authorization", "Bearer ${it.token}")
-                add("X-Device-Id", it.deviceId)
-            }
-        }.build()
+    val validUrls = remember(galleryUrls, credentials) {
+        authenticatedGalleryUrls(galleryUrls, credentials)
     }
+    val context = LocalContext.current
     var index by remember(validUrls) { mutableStateOf(0) }
     var lastSuccessfulUrl by remember { mutableStateOf<String?>(null) }
     val requestedUrl = validUrls.getOrNull(index)
@@ -152,34 +156,42 @@ fun HomeBackgroundCarousel(
         }
     }
 
-    fun imageRequest(url: String) = ImageRequest.Builder(context)
-        .data(url)
-        .headers(headers)
-        .build()
+    if (credentials != null) {
+        val headers = remember(credentials) {
+            Headers.Builder()
+                .add("Authorization", "Bearer ${credentials.token}")
+                .add("X-Device-Id", credentials.deviceId)
+                .build()
+        }
+        fun imageRequest(url: String) = ImageRequest.Builder(context)
+            .data(url)
+            .headers(headers)
+            .build()
 
-    Crossfade(
-        targetState = lastSuccessfulUrl,
-        animationSpec = tween(durationMillis = 900),
-        label = "home-background",
-    ) { displayedUrl ->
-        displayedUrl?.let { url ->
+        Crossfade(
+            targetState = lastSuccessfulUrl,
+            animationSpec = tween(durationMillis = 900),
+            label = "home-background",
+        ) { displayedUrl ->
+            displayedUrl?.let { url ->
+                AsyncImage(
+                    model = imageRequest(url),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        requestedUrl?.takeIf { it != lastSuccessfulUrl }?.let { url ->
             AsyncImage(
                 model = imageRequest(url),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().alpha(0f),
+                onSuccess = { lastSuccessfulUrl = url },
             )
         }
-    }
-
-    requestedUrl?.takeIf { it != lastSuccessfulUrl }?.let { url ->
-        AsyncImage(
-            model = imageRequest(url),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize().alpha(0f),
-            onSuccess = { lastSuccessfulUrl = url },
-        )
     }
 }
 
