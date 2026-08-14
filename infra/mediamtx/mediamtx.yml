@@ -23,7 +23,8 @@ rtsp: true
 rtspTransports: [tcp]
 rtspAddress: :8554
 
-rtmp: false
+# RTMP is internal-only and lets FFmpeg remux HLS AAC without transcoding.
+rtmp: true
 hls: false
 webrtc: false
 srt: false

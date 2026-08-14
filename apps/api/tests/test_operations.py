@@ -43,6 +43,19 @@ def test_api_image_tolerates_slow_dependency_downloads() -> None:
     assert "--timeout 120" in dockerfile and "--retries 5" in dockerfile
 
 
+def test_api_has_external_egress_without_exposing_postgres() -> None:
+    root = workspace_root()
+    compose = (root / "compose.yaml").read_text(encoding="utf-8")
+    api_service = compose.split("  api:", 1)[1].split("\n  rtsp-load-test:", 1)[0]
+    postgres_service = compose.split("  postgres:", 1)[1].split("\n  mediamtx:", 1)[0]
+    network_definitions = compose.split("\nnetworks:", 1)[1].split("\nvolumes:", 1)[0]
+
+    assert "      - backend" in api_service
+    assert "      - egress" in api_service
+    assert "      - egress" not in postgres_service
+    assert "  egress:" in network_definitions
+
+
 def test_rtsp_load_test_uses_real_processes_and_mediamtx_api() -> None:
     root = workspace_root()
     compose = (root / "compose.yaml").read_text(encoding="utf-8")

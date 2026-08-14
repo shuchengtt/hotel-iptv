@@ -11,7 +11,8 @@ from iptv_api.security import decrypt_source_secret
 
 
 SourceType = Literal["hls", "http_stream", "rtsp"]
-PROBE_TIMEOUT_SECONDS = 15
+PROBE_TIMEOUT_SECONDS = 30
+PROBE_ATTEMPTS = 2
 
 
 @dataclass(frozen=True)
@@ -149,7 +150,13 @@ class SourceProbe:
 
     def probe(self, source: SourceCredentials) -> ProbeResult:
         command = self._build_execution_command(source)
-        output = self._runner.run(command, PROBE_TIMEOUT_SECONDS)
+        for attempt in range(PROBE_ATTEMPTS):
+            try:
+                output = self._runner.run(command, PROBE_TIMEOUT_SECONDS)
+                break
+            except (ProbeTimeout, ProbeExecutionError):
+                if attempt == PROBE_ATTEMPTS - 1:
+                    raise
         try:
             payload = json.loads(output)
         except (TypeError, json.JSONDecodeError) as exc:

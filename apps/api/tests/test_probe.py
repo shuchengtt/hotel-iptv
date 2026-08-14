@@ -170,9 +170,36 @@ def test_probe_decrypts_credentials_only_for_runner(
 
     command, timeout_seconds = runner.commands[0]
     assert result.compatible is True
-    assert timeout_seconds == 15
+    assert timeout_seconds == 30
     assert "source-password" in command[-1]
     assert "Authorization: Bearer private-header" in command
+
+
+def test_probe_retries_one_transient_timeout(ffprobe_h264_aac_payload) -> None:
+    class FlakyRunner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def run(self, command: list[str], timeout_seconds: int) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                raise ProbeTimeout()
+            return json.dumps(ffprobe_h264_aac_payload)
+
+    runner = FlakyRunner()
+
+    result = SourceProbe(runner=runner).probe(
+        SourceCredentials(
+            source_type="hls",
+            source_url="https://fixture/live/index.m3u8",
+            source_username=None,
+            source_password_encrypted=None,
+            source_headers_encrypted={},
+        )
+    )
+
+    assert result.compatible is True
+    assert runner.calls == 2
 
 
 def test_probe_rejects_non_object_json_root() -> None:

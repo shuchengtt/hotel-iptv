@@ -121,7 +121,7 @@ class StreamManager:
         runtime_store: RuntimeStore | None = None,
         process_factory: ProcessFactory = _spawn_ffmpeg,
         sleep: Sleep = asyncio.sleep,
-        output_base_url: str = "rtsp://mediamtx:8554",
+        output_base_url: str = "rtmp://mediamtx:1935",
         terminate_timeout_seconds: float = 5.0,
     ) -> None:
         self.media_client = media_client or MediaMtxClient()
@@ -151,6 +151,9 @@ class StreamManager:
         elif spec.source_type != "hls":
             raise ValueError("不支持的直播源类型")
 
+        if spec.source_type in {"hls", "http_stream"}:
+            command.append("-re")
+
         if spec.source_headers:
             header_lines = "".join(
                 f"{key}: {value}\r\n" for key, value in spec.source_headers.items()
@@ -170,9 +173,7 @@ class StreamManager:
                 "-c",
                 "copy",
                 "-f",
-                "rtsp",
-                "-rtsp_transport",
-                "tcp",
+                "flv",
                 self._output_url(output_path),
             ]
         )

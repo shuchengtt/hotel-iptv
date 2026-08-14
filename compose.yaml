@@ -57,6 +57,7 @@ services:
       retries: 20
     networks:
       - backend
+      - egress
 
   rtsp-load-test:
     image: ${IPTV_API_IMAGE:-iptv-implementation-api:latest}
@@ -119,6 +120,7 @@ networks:
   backend:
     internal: true
   edge:
+  egress:
 
 volumes:
   postgres_data:

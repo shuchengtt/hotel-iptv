@@ -116,16 +116,16 @@ def stream_manager() -> StreamManager:
     )
 
 
-def test_command_uses_copy_and_tcp(stream_manager, stream_spec) -> None:
+def test_command_uses_copy_and_internal_rtmp(stream_manager, stream_spec) -> None:
     command = stream_manager.build_command(stream_spec, "/live/cctv1")
 
     assert command[command.index("-c") + 1] == "copy"
-    assert command.count("-rtsp_transport") == 2
-    assert command[-1] == "rtsp://mediamtx:8554/live/cctv1"
+    assert command.count("-rtsp_transport") == 1
+    assert command[command.index("-f") + 1] == "flv"
+    assert command[-1] == "rtmp://mediamtx:1935/live/cctv1"
     assert "libx264" not in command
     assert command[command.index("-map") + 1] == "0:v:0"
     assert "0:a:0?" in command
-    assert command[command.index("-f") + 1] == "rtsp"
 
 
 @pytest.mark.parametrize("source_type", ["hls", "http_stream", "rtsp"])
@@ -137,7 +137,18 @@ def test_command_supports_each_input_type(
     )
 
     assert "-c" in command and command[command.index("-c") + 1] == "copy"
-    assert command[-1] == "rtsp://mediamtx:8554/live/cctv1"
+    assert command[-1] == "rtmp://mediamtx:1935/live/cctv1"
+
+
+@pytest.mark.parametrize("source_type", ["hls", "http_stream"])
+def test_http_inputs_are_read_at_native_rate(
+    stream_manager, stream_spec, source_type
+) -> None:
+    command = stream_manager.build_command(
+        replace(stream_spec, source_type=source_type), "/live/cctv1"
+    )
+
+    assert command.index("-re") < command.index("-i")
 
 
 def test_command_description_redacts_source_credentials(

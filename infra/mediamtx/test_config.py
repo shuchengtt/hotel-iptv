@@ -25,8 +25,10 @@ class MediaMtxConfigTest(unittest.TestCase):
         self.assertIn("metrics: false", config)
         self.assertIn("pprof: false", config)
         self.assertIn("playback: false", config)
+        self.assertIn("rtmp: true", config)
         self.assertRegex(config, re.compile(r"paths:\s*all_others:\s*$", re.MULTILINE))
         self.assertNotRegex(compose, r'"?9997:9997')
+        self.assertNotRegex(compose, r'"?1935:1935')
 
 
 if __name__ == "__main__":
