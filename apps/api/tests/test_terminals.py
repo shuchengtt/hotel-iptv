@@ -27,7 +27,9 @@ from iptv_api.models import (
     Terminal,
 )
 from iptv_api.services import terminal_config
+from iptv_api.services.weather import WeatherSnapshot
 from iptv_api.services.ws_hub import WsHub
+from iptv_api.routes.terminal import get_weather_service
 
 
 @pytest_asyncio.fixture
@@ -182,6 +184,75 @@ async def terminal_headers(client: AsyncClient, installation_id: str) -> dict[st
         "Authorization": f"Bearer {registration.json()['token']}",
         "X-Device-Id": registration.json()["device_id"],
     }
+
+
+UNAVAILABLE_WEATHER_BODY = {
+    "available": False,
+    "city": None,
+    "condition": None,
+    "temperature_c": None,
+    "observed_at": None,
+    "stale": False,
+}
+
+
+class FakeWeatherService:
+    def __init__(self, snapshot: WeatherSnapshot | None) -> None:
+        self.snapshot = snapshot
+        self.addresses: list[str] = []
+
+    async def current(self, address: str) -> WeatherSnapshot | None:
+        self.addresses.append(address)
+        return self.snapshot
+
+
+@pytest.mark.asyncio
+async def test_terminal_weather_uses_published_hotel_address(
+    terminal_api: AsyncClient,
+    db_session: AsyncSession,
+    published_terminal_config: tuple[PublishedVersion, DraftChannel, Asset],
+) -> None:
+    published_version, _, _ = published_terminal_config
+    published_version.public_payload["hotel"]["address"] = "河南省南阳市卧龙区"
+    await db_session.commit()
+    service = FakeWeatherService(
+        WeatherSnapshot("南阳", "多云", 10.0, "2026-08-14T03:20:00Z")
+    )
+    app.dependency_overrides[get_weather_service] = lambda: service
+    headers = await terminal_headers(terminal_api, "weather-published-install")
+
+    try:
+        response = await terminal_api.get("/api/v1/terminal/weather", headers=headers)
+    finally:
+        app.dependency_overrides.pop(get_weather_service, None)
+
+    assert response.status_code == 200
+    assert response.json()["city"] == "南阳"
+    assert response.json()["temperature_c"] == 10.0
+    assert service.addresses == ["河南省南阳市卧龙区"]
+
+
+@pytest.mark.asyncio
+async def test_terminal_weather_requires_credentials(terminal_api: AsyncClient) -> None:
+    response = await terminal_api.get("/api/v1/terminal/weather")
+
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_terminal_weather_returns_unavailable_body(
+    terminal_api: AsyncClient,
+) -> None:
+    app.dependency_overrides[get_weather_service] = lambda: FakeWeatherService(None)
+    headers = await terminal_headers(terminal_api, "weather-unavailable-install")
+
+    try:
+        response = await terminal_api.get("/api/v1/terminal/weather", headers=headers)
+    finally:
+        app.dependency_overrides.pop(get_weather_service, None)
+
+    assert response.status_code == 200
+    assert response.json() == UNAVAILABLE_WEATHER_BODY
 
 
 @pytest.mark.asyncio

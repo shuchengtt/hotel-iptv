@@ -1,4 +1,5 @@
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
@@ -23,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from iptv_api.dependencies import get_db_session, session_factory
 from iptv_api.config import Settings
-from iptv_api.models import Asset, Terminal
+from iptv_api.models import Asset, PublishedVersion, Terminal
 from iptv_api.services.assets import safe_asset_path
 from iptv_api.services.terminal_config import (
     TerminalConfigurationUnavailable,
@@ -34,10 +35,16 @@ from iptv_api.services.terminal_config import (
     register_terminal,
     update_terminal_heartbeat,
 )
+from iptv_api.services.weather import (
+    OpenMeteoWeatherProvider,
+    WeatherService,
+    WeatherSnapshot,
+)
 
 
 router = APIRouter(prefix="/api/v1/terminal", tags=["terminal"])
 websocket_router = APIRouter(tags=["terminal-websocket"])
+_weather_service = WeatherService(OpenMeteoWeatherProvider())
 
 
 class RegisterRequest(BaseModel):
@@ -83,6 +90,10 @@ def get_terminal_settings() -> Settings:
     return Settings()
 
 
+def get_weather_service() -> WeatherService:
+    return _weather_service
+
+
 async def require_terminal(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     authorization: Annotated[str | None, Header()] = None,
@@ -118,6 +129,36 @@ def unavailable_configuration() -> HTTPException:
         },
         headers={"Retry-After": "5"},
     )
+
+
+def published_hotel_address(version: PublishedVersion | None) -> str:
+    if version is None or not isinstance(version.public_payload, Mapping):
+        return ""
+    hotel = version.public_payload.get("hotel")
+    if not isinstance(hotel, Mapping):
+        return ""
+    address = hotel.get("address")
+    return address.strip() if isinstance(address, str) else ""
+
+
+def weather_payload(snapshot: WeatherSnapshot | None) -> dict[str, object]:
+    if snapshot is None:
+        return {
+            "available": False,
+            "city": None,
+            "condition": None,
+            "temperature_c": None,
+            "observed_at": None,
+            "stale": False,
+        }
+    return {
+        "available": True,
+        "city": snapshot.city,
+        "condition": snapshot.condition,
+        "temperature_c": snapshot.temperature_c,
+        "observed_at": snapshot.observed_at,
+        "stale": snapshot.stale,
+    }
 
 
 @router.post("/register")
@@ -188,6 +229,20 @@ async def configuration_version(
     if version is None:
         raise unavailable_configuration()
     return {"version": version.version, "etag": config_etag(version.version)}
+
+
+@router.get("/weather")
+async def weather(
+    _: Annotated[Terminal, Depends(require_terminal)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    service: Annotated[WeatherService, Depends(get_weather_service)],
+) -> dict[str, object]:
+    version = await current_published_version(db)
+    try:
+        snapshot = await service.current(published_hotel_address(version))
+    except Exception:
+        snapshot = None
+    return weather_payload(snapshot)
 
 
 @router.post("/heartbeat")
