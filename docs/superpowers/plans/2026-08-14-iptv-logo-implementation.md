@@ -64,7 +64,7 @@ Use Pillow with `Image.Resampling.LANCZOS` to create:
 apps/admin-web/public/brand/iptv-logo.png                 256 x 256 transparent
 apps/admin-web/public/favicon.png                        64 x 64 transparent
 apps/android-tv/app/src/main/res/drawable-nodpi/app_icon.png 512 x 512, #F4F7F8 background, centered mark
-apps/android-tv/app/src/main/res/drawable-nodpi/tv_banner.png 320 x 180, #182126 background, centered 112 x 112 mark
+apps/android-tv/app/src/main/res/drawable-nodpi/tv_banner.png 320 x 180, #F4F7F8 background, centered 136 x 136 mark
 ```
 
 - [ ] **Step 5: Validate output dimensions and alpha**
