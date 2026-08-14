@@ -40,6 +40,7 @@ _WEATHER_CONDITIONS = {
     96: "雷暴伴冰雹",
     99: "雷暴伴冰雹",
 }
+_LOCATION_TTL = timedelta(hours=24)
 _WEATHER_TTL = timedelta(minutes=20)
 _GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 _FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
@@ -149,6 +150,12 @@ class OpenMeteoWeatherProvider:
 
 
 @dataclass(frozen=True)
+class _CachedLocation:
+    location: GeoLocation
+    fetched_at: datetime
+
+
+@dataclass(frozen=True)
 class _CachedWeather:
     snapshot: WeatherSnapshot
     fetched_at: datetime
@@ -162,7 +169,7 @@ class WeatherService:
     ) -> None:
         self._provider = provider or OpenMeteoWeatherProvider()
         self._now = now or (lambda: datetime.now(UTC))
-        self._locations: dict[str, GeoLocation] = {}
+        self._locations: dict[str, _CachedLocation] = {}
         self._weather: dict[str, _CachedWeather] = {}
 
     async def current(self, address: str) -> WeatherSnapshot | None:
@@ -170,17 +177,24 @@ class WeatherService:
         if not query:
             return None
 
-        location = self._locations.get(query)
-        if location is None:
+        now = self._now()
+        cached_location = self._locations.get(query)
+        if (
+            cached_location is not None
+            and now - cached_location.fetched_at < _LOCATION_TTL
+        ):
+            location = cached_location.location
+        else:
             try:
                 location = await self._provider.geocode(query)
             except Exception:
                 return None
             if location is None:
                 return None
-            self._locations[query] = location
+            self._locations[query] = _CachedLocation(
+                location=location, fetched_at=now
+            )
 
-        now = self._now()
         cached = self._weather.get(query)
         if cached is not None and now - cached.fetched_at < _WEATHER_TTL:
             return cached.snapshot

@@ -98,6 +98,22 @@ async def test_service_reuses_location_and_weather_inside_ttl() -> None:
     assert provider.current_calls == 1
 
 
+async def test_service_reuses_location_before_24_hours_and_regeocodes_at_expiry() -> None:
+    clock = MutableClock(datetime(2026, 8, 14, tzinfo=UTC))
+    provider = FakeWeatherProvider()
+    service = WeatherService(provider, now=clock.now)
+
+    await service.current("河南省南阳市")
+    clock.advance(timedelta(hours=23, minutes=59))
+    await service.current("河南省南阳市")
+    assert provider.geocode_calls == 1
+
+    clock.advance(timedelta(minutes=1))
+    await service.current("河南省南阳市")
+
+    assert provider.geocode_calls == 2
+
+
 async def test_service_refreshes_weather_at_ttl_without_regeocoding() -> None:
     clock = MutableClock(datetime(2026, 8, 14, tzinfo=UTC))
     provider = FakeWeatherProvider()
