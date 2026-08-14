@@ -83,32 +83,32 @@ async function startPreview(): Promise<void> {
   }
 
   const source = previewUrl(props.stream.mediaPath)
+  if (Hls.isSupported()) {
+    const instance = new Hls()
+    player = instance
+    instance.on(Hls.Events.MANIFEST_PARSED, () => {
+      if (player !== instance) return
+      state.value = 'playing'
+      void element.play().catch(() => undefined)
+    })
+    instance.on(Hls.Events.ERROR, (_event: string, data: ErrorData) => {
+      if (!data.fatal || player !== instance) return
+      state.value = 'error'
+      instance.destroy()
+      player = null
+    })
+    instance.loadSource(source)
+    instance.attachMedia(element)
+    return
+  }
+
   if (element.canPlayType('application/vnd.apple.mpegurl')) {
     element.src = source
     void element.play().catch(() => undefined)
     return
   }
 
-  if (!Hls.isSupported()) {
-    state.value = 'unsupported'
-    return
-  }
-
-  const instance = new Hls()
-  player = instance
-  instance.on(Hls.Events.MANIFEST_PARSED, () => {
-    if (player !== instance) return
-    state.value = 'playing'
-    void element.play().catch(() => undefined)
-  })
-  instance.on(Hls.Events.ERROR, (_event: string, data: ErrorData) => {
-    if (!data.fatal || player !== instance) return
-    state.value = 'error'
-    instance.destroy()
-    player = null
-  })
-  instance.loadSource(source)
-  instance.attachMedia(element)
+  state.value = 'unsupported'
 }
 
 watch(

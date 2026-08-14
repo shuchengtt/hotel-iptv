@@ -126,7 +126,8 @@ describe('ChannelPreviewDialog', () => {
     expect(wrapper.text()).toContain('频道预览失败，请检查本地流状态')
   })
 
-  it('uses native HLS when the browser supports it', async () => {
+  it('falls back to native HLS when MSE is unavailable', async () => {
+    hls.supported = false
     vi.mocked(HTMLMediaElement.prototype.canPlayType).mockReturnValue('maybe')
     const wrapper = mountDialog()
     await flushPromises()
@@ -135,6 +136,22 @@ describe('ChannelPreviewDialog', () => {
       '/preview-hls/live/published-cctv-1/index.m3u8',
     )
     expect(hls.loadSource).not.toHaveBeenCalled()
+  })
+
+  it('recreates an MSE player after reopening when Chrome reports native HLS support', async () => {
+    vi.mocked(HTMLMediaElement.prototype.canPlayType).mockReturnValue('maybe')
+    const wrapper = mountDialog()
+    await flushPromises()
+
+    expect(hls.loadSource).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ modelValue: false })
+    await flushPromises()
+    await wrapper.setProps({ modelValue: true })
+    await flushPromises()
+
+    expect(hls.destroy).toHaveBeenCalledTimes(1)
+    expect(hls.loadSource).toHaveBeenCalledTimes(2)
+    expect(hls.attachMedia).toHaveBeenCalledTimes(2)
   })
 
   it('shows an unsupported state when neither native HLS nor MSE is available', async () => {
