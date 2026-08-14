@@ -5,10 +5,12 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.espresso.Espresso.pressBack
 import androidx.tv.material3.MaterialTheme
 import com.example.iptv.domain.HotelContent
 import com.example.iptv.domain.PublishedConfig
@@ -35,18 +37,35 @@ class FocusTraversalTest {
                     ),
                     credentials = null,
                     onLive = {},
-                    onHotel = {},
                     onAnnouncements = {},
-                    onRefresh = {},
                 )
             }
         }
-        compose.onNodeWithText("电视直播").assertIsDisplayed().assertIsFocused()
-        compose.onNodeWithText("电视直播").performKeyInput { pressKey(Key.DirectionRight) }
-        compose.onNodeWithText("酒店介绍").assertIsFocused()
+        compose.onNodeWithText("酒店介绍").assertIsDisplayed().assertIsFocused()
         compose.onNodeWithText("酒店介绍").performKeyInput { pressKey(Key.DirectionRight) }
-        compose.onNodeWithText("酒店公告").assertIsFocused()
-        compose.onNodeWithText("酒店公告").performKeyInput { pressKey(Key.DirectionRight) }
-        compose.onNodeWithText("刷新配置").assertIsFocused()
+        compose.onNodeWithText("电视直播").assertIsFocused()
+        compose.onNodeWithText("电视直播").performKeyInput { pressKey(Key.DirectionRight) }
+        compose.onNodeWithText("电影播放").assertIsFocused()
+        compose.onNodeWithText("电影播放").performKeyInput { pressKey(Key.DirectionRight) }
+        compose.onNodeWithText("公告信息").assertIsFocused()
+        compose.onNodeWithText("公告信息").performKeyInput { pressKey(Key.DirectionLeft) }
+        compose.onNodeWithText("电影播放").assertIsFocused()
+        compose.onNodeWithText("电影播放").performKeyInput { pressKey(Key.Enter) }
+        compose.onNodeWithText("功能正在开发中").assertIsDisplayed()
+        compose.onNodeWithText("确定").assertIsFocused()
+            .performKeyInput { pressKey(Key.Enter) }
+        compose.waitUntil(timeoutMillis = 2_000) {
+            compose.onAllNodesWithText("功能正在开发中").fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithText("功能正在开发中").assertDoesNotExist()
+
+        compose.onNodeWithText("电影播放").assertIsFocused()
+            .performKeyInput { pressKey(Key.Enter) }
+        compose.onNodeWithText("确定").assertIsFocused()
+        pressBack()
+        compose.waitUntil(timeoutMillis = 2_000) {
+            compose.onAllNodesWithText("功能正在开发中").fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithText("功能正在开发中").assertDoesNotExist()
     }
 }

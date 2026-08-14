@@ -3,13 +3,27 @@ package com.example.iptv.ui
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -18,21 +32,39 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Button
+import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import androidx.compose.ui.platform.LocalContext
 import com.example.iptv.data.TerminalCredentials
 import com.example.iptv.data.WeatherState
 import com.example.iptv.domain.PublishedConfig
@@ -72,62 +104,219 @@ fun WelcomeScreen(
     config: PublishedConfig,
     credentials: TerminalCredentials?,
     weatherState: StateFlow<WeatherState> = MutableStateFlow(WeatherState.Loading),
+    clock: () -> LocalTime = LocalTime::now,
     onLive: () -> Unit,
-    onHotel: () -> Unit,
     onAnnouncements: () -> Unit,
-    onRefresh: () -> Unit,
 ) {
     val hotel = config.hotel
     val weather by weatherState.collectAsStateWithLifecycle()
-    val localTime by produceState(initialValue = LocalTime.now()) {
-        val now = LocalTime.now()
+    val localTime by produceState(initialValue = clock(), key1 = clock) {
+        val now = clock()
         val elapsedMillis = now.second * 1_000L + now.nano / 1_000_000L
         delay(60_000L - elapsedMillis)
         while (true) {
-            value = LocalTime.now()
+            value = clock()
             delay(60_000L)
         }
     }
-    val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { firstFocus.requestFocus() }
+    val tileFocusRequesters = remember { List(4) { FocusRequester() } }
+    var showDevelopmentDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        tileFocusRequesters.first().requestFocus()
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF101418))) {
         HomeBackgroundCarousel(hotel?.galleryUrls.orEmpty(), credentials)
-        Box(modifier = Modifier.fillMaxSize().background(Color(0xA6000000)))
+        Box(modifier = Modifier.fillMaxSize().background(Color(0x59000000)))
         Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 80.dp, vertical = 64.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(hotel?.name ?: "酒店 IPTV", color = Color.White, fontSize = 48.sp)
-                Text(hotel?.welcomeMessage.orEmpty(), color = Color(0xFFE8ECEF), fontSize = 25.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("WELCOME", color = Color.White, fontSize = 30.sp)
+                    Text(" | ", color = TvFocusColor, fontSize = 25.sp)
+                    Text(hotel?.name ?: "酒店 IPTV", color = Color.White, fontSize = 22.sp)
+                }
+                Text(
+                    text = "${formatHomeWeather(weather)} | ${formatHomeTime(localTime)}",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .widthIn(min = 360.dp, max = 430.dp)
+                    .background(Color(0xA61A2026), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 28.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .width(5.dp)
+                            .height(34.dp)
+                            .background(TvFocusColor, RoundedCornerShape(2.dp)),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = "欢迎入住",
+                        color = Color.White,
+                        fontSize = 27.sp,
+                    )
+                }
                 homeDescriptionOrNull(hotel?.description.orEmpty())?.let { description ->
                     Text(
                         text = description,
                         color = Color(0xFFE1E5E8),
-                        fontSize = 21.sp,
+                        fontSize = 18.sp,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("home-description"),
                     )
                 }
                 homeAddressOrNull(hotel?.address.orEmpty())?.let { address ->
-                    Text(text = address, color = Color(0xFFE1E5E8), fontSize = 21.sp)
+                    Text(text = address, color = Color(0xFFE1E5E8), fontSize = 17.sp)
                 }
-                Text(
-                    text = "${formatHomeWeather(weather)} | ${formatHomeTime(localTime)}",
-                    color = Color(0xFFE8ECEF),
-                    fontSize = 21.sp,
+                hotel?.phone?.takeIf(String::isNotBlank)?.let { phone ->
+                    Text(text = phone, color = Color(0xFFE1E5E8), fontSize = 17.sp)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().height(92.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                HomeTile(
+                    label = "酒店介绍",
+                    testTag = "home-tile-hotel",
+                    icon = Icons.Outlined.Home,
+                    onClick = {},
+                    focusRequester = tileFocusRequesters[0],
+                    left = null,
+                    right = tileFocusRequesters[1],
+                )
+                HomeTile(
+                    label = "电视直播",
+                    testTag = "home-tile-live",
+                    icon = Icons.Outlined.LiveTv,
+                    onClick = onLive,
+                    focusRequester = tileFocusRequesters[1],
+                    left = tileFocusRequesters[0],
+                    right = tileFocusRequesters[2],
+                )
+                HomeTile(
+                    label = "电影播放",
+                    testTag = "home-tile-movie",
+                    icon = Icons.Outlined.Movie,
+                    onClick = { showDevelopmentDialog = true },
+                    focusRequester = tileFocusRequesters[2],
+                    left = tileFocusRequesters[1],
+                    right = tileFocusRequesters[3],
+                )
+                HomeTile(
+                    label = "公告信息",
+                    testTag = "home-tile-announcements",
+                    icon = Icons.Outlined.Campaign,
+                    onClick = onAnnouncements,
+                    focusRequester = tileFocusRequesters[3],
+                    left = tileFocusRequesters[2],
+                    right = null,
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+        }
+    }
+
+    if (showDevelopmentDialog) {
+        DevelopmentDialog(onDismiss = { showDevelopmentDialog = false })
+    }
+}
+
+@Composable
+private fun RowScope.HomeTile(
+    label: String,
+    testTag: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    focusRequester: FocusRequester,
+    left: FocusRequester?,
+    right: FocusRequester?,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val contentColor = if (focused) Color(0xFF2A210E) else Color.White
+    val tileShape = remember { RoundedCornerShape(6.dp) }
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxSize()
+            .focusProperties {
+                left?.let { this.left = it }
+                right?.let { this.right = it }
+            }
+            .focusRequester(focusRequester)
+            .onFocusChanged { focused = it.isFocused }
+            .onKeyEvent { event ->
+                val isConfirm = event.key == Key.Enter || event.key == Key.DirectionCenter
+                if (isConfirm && event.type == KeyEventType.KeyUp) {
+                    onClick()
+                    true
+                } else {
+                    false
+                }
+            }
+            .focusable()
+            .clip(tileShape)
+            .background(if (focused) TvFocusColor else Color(0xB31A2026))
+            .pointerInput(onClick) { detectTapGestures(onTap = { onClick() }) }
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick {
+                    onClick()
+                    true
+                }
+            }
+            .testTag(testTag)
+            .tvFocusBorder(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(31.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(label, color = contentColor, fontSize = 21.sp)
+        }
+    }
+}
+
+@Composable
+private fun DevelopmentDialog(onDismiss: () -> Unit) {
+    val confirmFocus = remember { FocusRequester() }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .width(360.dp)
+                .background(Color(0xF21A2026), RoundedCornerShape(6.dp))
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            Text("功能正在开发中", color = Color.White, fontSize = 26.sp)
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.focusRequester(confirmFocus).tvFocusBorder(),
             ) {
-                WelcomeButton("电视直播", onLive, Modifier.focusRequester(firstFocus))
-                WelcomeButton("酒店介绍", onHotel)
-                WelcomeButton("酒店公告", onAnnouncements)
-                WelcomeButton("刷新配置", onRefresh)
+                Text("确定", fontSize = 19.sp)
             }
         }
+        LaunchedEffect(Unit) { confirmFocus.requestFocus() }
     }
 }
 
@@ -192,12 +381,5 @@ fun HomeBackgroundCarousel(
                 onSuccess = { lastSuccessfulUrl = url },
             )
         }
-    }
-}
-
-@Composable
-private fun WelcomeButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Button(onClick = onClick, modifier = modifier.tvFocusBorder()) {
-        Text(label, fontSize = 21.sp, modifier = Modifier.padding(8.dp))
     }
 }

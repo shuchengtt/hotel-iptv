@@ -66,7 +66,6 @@ fun IptvApp(
                     state = currentConfig as ConfigState.Ready,
                     credentials = currentCredentials,
                     weatherState = weatherState,
-                    onRefresh = onRefresh,
                 )
                 currentConfig is ConfigState.Unavailable -> UnavailableScreen(
                     reason = (currentConfig as ConfigState.Unavailable).reason,
@@ -84,7 +83,6 @@ private fun PublishedNavigation(
     state: ConfigState.Ready,
     credentials: TerminalCredentials?,
     weatherState: StateFlow<WeatherState>,
-    onRefresh: () -> Unit,
 ) {
     val nav = rememberNavController()
     Box(modifier = Modifier.fillMaxSize()) {
@@ -95,9 +93,7 @@ private fun PublishedNavigation(
                     credentials = credentials,
                     weatherState = weatherState,
                     onLive = { nav.navigate(Routes.LIVE) },
-                    onHotel = { nav.navigate(Routes.HOTEL) },
                     onAnnouncements = { nav.navigate(Routes.ANNOUNCEMENTS) },
-                    onRefresh = onRefresh,
                 )
             }
             composable(Routes.LIVE) { LiveTvScreen(state.config.channels, nav::popBackStack) }
