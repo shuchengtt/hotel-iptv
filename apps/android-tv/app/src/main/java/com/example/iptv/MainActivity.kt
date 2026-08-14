@@ -83,9 +83,10 @@ class MainViewModel(application: android.app.Application) : AndroidViewModel(app
     }
 
     fun changeServer() {
+        iptvApplication.weatherRepository.stop()
+        iptvApplication.weatherRepository.reset()
         viewModelScope.launch {
             iptvApplication.repository.stop()
-            iptvApplication.weatherRepository.stop()
             iptvApplication.settings.clearServerAndCredentials()
             mutableSession.value = SessionState(needsSetup = true)
         }

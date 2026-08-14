@@ -30,6 +30,11 @@ interface WeatherGateway {
     ): WeatherResponse
 }
 
+private data class WeatherSource(
+    val serverUrl: String,
+    val credentials: TerminalCredentials,
+)
+
 class DefaultWeatherRepository(
     private val settings: TerminalSettings,
     private val gateway: WeatherGateway,
@@ -37,16 +42,24 @@ class DefaultWeatherRepository(
     private val mutableState = MutableStateFlow<WeatherState>(WeatherState.Loading)
     val state: StateFlow<WeatherState> = mutableState.asStateFlow()
     private var refreshJob: Job? = null
+    private var activeSource: WeatherSource? = null
 
     suspend fun refresh() {
         val serverUrl = settings.serverUrl.first()
         val credentials = settings.credentials.first()
         if (serverUrl == null || credentials == null) {
-            markUnavailable()
+            activeSource = null
+            mutableState.value = WeatherState.Unavailable
             return
+        }
+        val source = WeatherSource(serverUrl, credentials)
+        if (activeSource != source) {
+            activeSource = source
+            mutableState.value = WeatherState.Loading
         }
         try {
             val response = gateway.fetchWeather(serverUrl, credentials)
+            if (activeSource != source) return
             if (!response.available) {
                 markUnavailable()
                 return
@@ -67,7 +80,7 @@ class DefaultWeatherRepository(
             )
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            markUnavailable()
+            if (activeSource == source) markUnavailable()
         }
     }
 
@@ -85,6 +98,11 @@ class DefaultWeatherRepository(
     fun stop() {
         refreshJob?.cancel()
         refreshJob = null
+    }
+
+    fun reset() {
+        activeSource = null
+        mutableState.value = WeatherState.Loading
     }
 
     private fun markUnavailable() {

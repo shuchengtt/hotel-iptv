@@ -37,6 +37,76 @@ class WeatherRepositoryTest {
     }
 
     @Test
+    fun `same server unavailable response keeps previous weather marked stale`() = runTest {
+        val gateway = FakeWeatherGateway(WeatherResponse(true, "南阳", "晴", 12.0))
+        val repository = DefaultWeatherRepository(FakeWeatherSettings(), gateway)
+        repository.refresh()
+        gateway.response = WeatherResponse(available = false)
+
+        repository.refresh()
+
+        assertEquals(
+            WeatherState.Ready("南阳", "晴", 12.0, null, stale = true),
+            repository.state.value,
+        )
+    }
+
+    @Test
+    fun `server switch followed by unavailable response discards previous weather`() = runTest {
+        val settings = FakeWeatherSettings()
+        val gateway = FakeWeatherGateway(WeatherResponse(true, "南阳", "晴", 12.0))
+        val repository = DefaultWeatherRepository(settings, gateway)
+        repository.refresh()
+        settings.serverUrl.value = "http://new-iptv.local"
+        gateway.response = WeatherResponse(available = false)
+
+        repository.refresh()
+
+        assertEquals(WeatherState.Unavailable, repository.state.value)
+    }
+
+    @Test
+    fun `server switch followed by failure discards previous weather`() = runTest {
+        val settings = FakeWeatherSettings()
+        val gateway = FakeWeatherGateway(WeatherResponse(true, "南阳", "晴", 12.0))
+        val repository = DefaultWeatherRepository(settings, gateway)
+        repository.refresh()
+        settings.serverUrl.value = "http://new-iptv.local"
+        gateway.failure = RetryableConnectionException("offline")
+
+        repository.refresh()
+
+        assertEquals(WeatherState.Unavailable, repository.state.value)
+    }
+
+    @Test
+    fun `credential switch followed by failure discards previous weather`() = runTest {
+        val settings = FakeWeatherSettings()
+        val gateway = FakeWeatherGateway(WeatherResponse(true, "南阳", "晴", 12.0))
+        val repository = DefaultWeatherRepository(settings, gateway)
+        repository.refresh()
+        settings.credentials.value = TerminalCredentials("new-device", "new-token")
+        gateway.failure = RetryableConnectionException("offline")
+
+        repository.refresh()
+
+        assertEquals(WeatherState.Unavailable, repository.state.value)
+    }
+
+    @Test
+    fun `reset clears ready weather before the next registration`() = runTest {
+        val repository = DefaultWeatherRepository(
+            FakeWeatherSettings(),
+            FakeWeatherGateway(WeatherResponse(true, "南阳", "晴", 12.0)),
+        )
+        repository.refresh()
+
+        repository.reset()
+
+        assertEquals(WeatherState.Loading, repository.state.value)
+    }
+
+    @Test
     fun `first failure exposes unavailable state`() = runTest {
         val gateway = FakeWeatherGateway(failure = RetryableConnectionException("offline"))
         val repository = DefaultWeatherRepository(FakeWeatherSettings(), gateway)
@@ -69,7 +139,7 @@ private class FakeWeatherSettings : TerminalSettings {
 }
 
 private class FakeWeatherGateway(
-    private var response: WeatherResponse? = null,
+    var response: WeatherResponse? = null,
     var failure: Exception? = null,
 ) : WeatherGateway {
     var calls = 0
