@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -44,6 +45,7 @@ _LOCATION_TTL = timedelta(hours=24)
 _WEATHER_TTL = timedelta(minutes=20)
 _GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 _FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+logger = logging.getLogger(__name__)
 
 
 def city_search_term(address: str) -> str:
@@ -187,7 +189,8 @@ class WeatherService:
         else:
             try:
                 location = await self._provider.geocode(query)
-            except Exception:
+            except (OSError, ValueError):
+                logger.warning("Weather geocoding failed", exc_info=True)
                 return None
             if location is None:
                 return None
@@ -202,7 +205,8 @@ class WeatherService:
 
         try:
             snapshot = await self._provider.current(location)
-        except Exception:
+        except (OSError, ValueError):
+            logger.warning("Weather lookup failed", exc_info=True)
             return replace(cached.snapshot, stale=True) if cached else None
 
         self._weather[query] = _CachedWeather(

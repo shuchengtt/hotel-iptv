@@ -146,17 +146,17 @@ def weather_payload(snapshot: WeatherSnapshot | None) -> dict[str, object]:
         return {
             "available": False,
             "city": None,
-            "condition": None,
-            "temperature_c": None,
-            "observed_at": None,
+            "weatherText": None,
+            "temperatureC": None,
+            "observedAt": None,
             "stale": False,
         }
     return {
         "available": True,
         "city": snapshot.city,
-        "condition": snapshot.condition,
-        "temperature_c": snapshot.temperature_c,
-        "observed_at": snapshot.observed_at,
+        "weatherText": snapshot.condition,
+        "temperatureC": snapshot.temperature_c,
+        "observedAt": snapshot.observed_at,
         "stale": snapshot.stale,
     }
 
@@ -238,10 +238,10 @@ async def weather(
     service: Annotated[WeatherService, Depends(get_weather_service)],
 ) -> dict[str, object]:
     version = await current_published_version(db)
-    try:
-        snapshot = await service.current(published_hotel_address(version))
-    except Exception:
-        snapshot = None
+    address = published_hotel_address(version)
+    if not address:
+        return weather_payload(None)
+    snapshot = await service.current(address)
     return weather_payload(snapshot)
 
 

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import subprocess
 from collections.abc import AsyncIterator
@@ -23,11 +24,12 @@ from iptv_api.models import (
     Asset,
     CurrentPublishedVersion,
     DraftChannel,
+    DraftHotel,
     PublishedVersion,
     Terminal,
 )
 from iptv_api.services import terminal_config
-from iptv_api.services.weather import WeatherSnapshot
+from iptv_api.services.weather import WeatherService, WeatherSnapshot
 from iptv_api.services.ws_hub import WsHub
 from iptv_api.routes.terminal import get_weather_service
 
@@ -189,25 +191,48 @@ async def terminal_headers(client: AsyncClient, installation_id: str) -> dict[st
 UNAVAILABLE_WEATHER_BODY = {
     "available": False,
     "city": None,
-    "condition": None,
-    "temperature_c": None,
-    "observed_at": None,
+    "weatherText": None,
+    "temperatureC": None,
+    "observedAt": None,
     "stale": False,
 }
 
 
 class FakeWeatherService:
-    def __init__(self, snapshot: WeatherSnapshot | None) -> None:
+    def __init__(
+        self,
+        snapshot: WeatherSnapshot | None,
+        error: Exception | None = None,
+    ) -> None:
         self.snapshot = snapshot
+        self.error = error
         self.addresses: list[str] = []
 
     async def current(self, address: str) -> WeatherSnapshot | None:
         self.addresses.append(address)
+        if self.error is not None:
+            raise self.error
         return self.snapshot
 
 
+class FailingGeocodeProvider:
+    async def geocode(self, query: str) -> None:
+        raise OSError("weather provider offline")
+
+    async def current(self, location: object) -> WeatherSnapshot:
+        raise AssertionError("weather lookup must not follow a failed geocode")
+
+
+class UnavailableGeocodeProvider:
+    async def geocode(self, query: str) -> None:
+        return None
+
+    async def current(self, location: object) -> WeatherSnapshot:
+        raise AssertionError("weather lookup must not follow an unavailable geocode")
+
+
 @pytest.mark.asyncio
-async def test_terminal_weather_uses_published_hotel_address(
+async def test_terminal_weather_serializes_binding_contract_from_published_address(
     terminal_api: AsyncClient,
     db_session: AsyncSession,
     published_terminal_config: tuple[PublishedVersion, DraftChannel, Asset],
@@ -227,8 +252,14 @@ async def test_terminal_weather_uses_published_hotel_address(
         app.dependency_overrides.pop(get_weather_service, None)
 
     assert response.status_code == 200
-    assert response.json()["city"] == "南阳"
-    assert response.json()["temperature_c"] == 10.0
+    assert response.json() == {
+        "available": True,
+        "city": "南阳",
+        "weatherText": "多云",
+        "temperatureC": 10.0,
+        "observedAt": "2026-08-14T03:20:00Z",
+        "stale": False,
+    }
     assert service.addresses == ["河南省南阳市卧龙区"]
 
 
@@ -253,6 +284,133 @@ async def test_terminal_weather_returns_unavailable_body(
 
     assert response.status_code == 200
     assert response.json() == UNAVAILABLE_WEATHER_BODY
+
+
+@pytest.mark.asyncio
+async def test_terminal_weather_without_published_version_does_not_call_service(
+    terminal_api: AsyncClient, db_session: AsyncSession
+) -> None:
+    pointer = await db_session.scalar(select(CurrentPublishedVersion))
+    previous_id = pointer.published_version_id if pointer is not None else None
+    await db_session.execute(delete(CurrentPublishedVersion))
+    await db_session.commit()
+    service = FakeWeatherService(
+        WeatherSnapshot("南阳", "多云", 10.0, "2026-08-14T03:20:00Z")
+    )
+    app.dependency_overrides[get_weather_service] = lambda: service
+    headers = await terminal_headers(terminal_api, "weather-no-published-install")
+
+    try:
+        response = await terminal_api.get("/api/v1/terminal/weather", headers=headers)
+    finally:
+        app.dependency_overrides.pop(get_weather_service, None)
+        if previous_id is not None:
+            db_session.add(CurrentPublishedVersion(published_version_id=previous_id))
+        await db_session.commit()
+
+    assert response.status_code == 200
+    assert response.json() == UNAVAILABLE_WEATHER_BODY
+    assert service.addresses == []
+
+
+@pytest.mark.asyncio
+async def test_terminal_weather_blank_published_address_does_not_call_service(
+    terminal_api: AsyncClient,
+    db_session: AsyncSession,
+    published_terminal_config: tuple[PublishedVersion, DraftChannel, Asset],
+) -> None:
+    published_version, _, _ = published_terminal_config
+    published_version.public_payload["hotel"]["address"] = "   "
+    await db_session.commit()
+    service = FakeWeatherService(
+        WeatherSnapshot("南阳", "多云", 10.0, "2026-08-14T03:20:00Z")
+    )
+    app.dependency_overrides[get_weather_service] = lambda: service
+    headers = await terminal_headers(terminal_api, "weather-blank-address-install")
+
+    try:
+        response = await terminal_api.get("/api/v1/terminal/weather", headers=headers)
+    finally:
+        app.dependency_overrides.pop(get_weather_service, None)
+
+    assert response.status_code == 200
+    assert response.json() == UNAVAILABLE_WEATHER_BODY
+    assert service.addresses == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider",
+    [FailingGeocodeProvider(), UnavailableGeocodeProvider()],
+    ids=["provider-error", "geocode-unavailable"],
+)
+async def test_terminal_weather_returns_unavailable_for_geocoding_failure(
+    terminal_api: AsyncClient,
+    caplog: pytest.LogCaptureFixture,
+    provider: FailingGeocodeProvider | UnavailableGeocodeProvider,
+    published_terminal_config: tuple[PublishedVersion, DraftChannel, Asset],
+) -> None:
+    service = WeatherService(provider)
+    app.dependency_overrides[get_weather_service] = lambda: service
+    headers = await terminal_headers(terminal_api, "weather-geocode-failure-install")
+    caplog.set_level(logging.WARNING, logger="iptv_api.services.weather")
+
+    try:
+        response = await terminal_api.get("/api/v1/terminal/weather", headers=headers)
+    finally:
+        app.dependency_overrides.pop(get_weather_service, None)
+
+    assert response.status_code == 200
+    assert response.json() == UNAVAILABLE_WEATHER_BODY
+    if isinstance(provider, FailingGeocodeProvider):
+        assert "Weather geocoding failed" in caplog.messages
+
+
+@pytest.mark.asyncio
+async def test_terminal_weather_uses_current_published_address_not_draft(
+    terminal_api: AsyncClient,
+    db_session: AsyncSession,
+    published_terminal_config: tuple[PublishedVersion, DraftChannel, Asset],
+) -> None:
+    published_version, _, _ = published_terminal_config
+    published_version.public_payload["hotel"]["address"] = "河南省南阳市卧龙区"
+    draft = await db_session.scalar(select(DraftHotel).order_by(DraftHotel.created_at))
+    assert draft is not None
+    previous_draft_address = draft.address
+    draft.address = "草稿地址不得用于天气查询"
+    await db_session.commit()
+    service = FakeWeatherService(
+        WeatherSnapshot("南阳", "多云", 10.0, "2026-08-14T03:20:00Z")
+    )
+    app.dependency_overrides[get_weather_service] = lambda: service
+    headers = await terminal_headers(terminal_api, "weather-published-over-draft-install")
+
+    try:
+        response = await terminal_api.get("/api/v1/terminal/weather", headers=headers)
+    finally:
+        app.dependency_overrides.pop(get_weather_service, None)
+        draft.address = previous_draft_address
+        await db_session.commit()
+
+    assert response.status_code == 200
+    assert service.addresses == ["河南省南阳市卧龙区"]
+
+
+@pytest.mark.asyncio
+async def test_terminal_weather_does_not_mask_unexpected_service_failures(
+    terminal_api: AsyncClient,
+    published_terminal_config: tuple[PublishedVersion, DraftChannel, Asset],
+) -> None:
+    app.dependency_overrides[get_weather_service] = lambda: FakeWeatherService(
+        None, RuntimeError("unexpected test failure")
+    )
+    headers = await terminal_headers(terminal_api, "weather-unexpected-failure-install")
+
+    try:
+        with pytest.raises(RuntimeError, match="unexpected test failure"):
+            await terminal_api.get("/api/v1/terminal/weather", headers=headers)
+    finally:
+        app.dependency_overrides.pop(get_weather_service, None)
 
 
 @pytest.mark.asyncio
