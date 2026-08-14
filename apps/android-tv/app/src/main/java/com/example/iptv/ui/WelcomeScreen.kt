@@ -25,13 +25,17 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
 import com.example.iptv.data.TerminalCredentials
+import com.example.iptv.data.WeatherState
 import com.example.iptv.domain.PublishedConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import okhttp3.Headers
 
 @Composable
 fun WelcomeScreen(
     config: PublishedConfig,
     credentials: TerminalCredentials?,
+    weatherState: StateFlow<WeatherState> = MutableStateFlow(WeatherState.Loading),
     onLive: () -> Unit,
     onHotel: () -> Unit,
     onAnnouncements: () -> Unit,

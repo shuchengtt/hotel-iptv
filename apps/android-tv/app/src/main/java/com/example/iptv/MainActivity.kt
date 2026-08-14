@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
                 session = model.session,
                 credentials = model.iptvApplication.settings.credentials,
                 configState = model.iptvApplication.repository.state,
+                weatherState = model.iptvApplication.weatherRepository.state,
                 onConnect = model::connect,
                 onRefresh = model::refresh,
                 onChangeServer = model::changeServer,
@@ -63,6 +64,7 @@ class MainViewModel(application: android.app.Application) : AndroidViewModel(app
                 iptvApplication.registration.register(url)
                 mutableSession.value = SessionState(needsSetup = false)
                 iptvApplication.repository.start(viewModelScope)
+                iptvApplication.weatherRepository.start(viewModelScope)
             } catch (error: Exception) {
                 mutableSession.value = SessionState(
                     needsSetup = true,
@@ -83,6 +85,7 @@ class MainViewModel(application: android.app.Application) : AndroidViewModel(app
     fun changeServer() {
         viewModelScope.launch {
             iptvApplication.repository.stop()
+            iptvApplication.weatherRepository.stop()
             iptvApplication.settings.clearServerAndCredentials()
             mutableSession.value = SessionState(needsSetup = true)
         }
@@ -90,6 +93,7 @@ class MainViewModel(application: android.app.Application) : AndroidViewModel(app
 
     override fun onCleared() {
         iptvApplication.repository.stop()
+        iptvApplication.weatherRepository.stop()
         super.onCleared()
     }
 }
