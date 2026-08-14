@@ -26,9 +26,14 @@ class MediaMtxConfigTest(unittest.TestCase):
         self.assertIn("pprof: false", config)
         self.assertIn("playback: false", config)
         self.assertIn("rtmp: true", config)
+        self.assertIn("hls: true", config)
+        self.assertIn("hlsAddress: :8888", config)
+        self.assertIn("hlsVariant: fmp4", config)
+        self.assertIn("hlsAlwaysRemux: false", config)
         self.assertRegex(config, re.compile(r"paths:\s*all_others:\s*$", re.MULTILINE))
         self.assertNotRegex(compose, r'"?9997:9997')
         self.assertNotRegex(compose, r'"?1935:1935')
+        self.assertNotRegex(compose, r'"?8888:8888')
 
 
 if __name__ == "__main__":
