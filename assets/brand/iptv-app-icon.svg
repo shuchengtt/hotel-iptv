@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 1024 1024" fill="none">
+  <rect width="1024" height="1024" fill="#F4F7F8" />
+  <path
+    fill="#182126"
+    d="M512 160 850 320v100h-60v405h60v75H650V400l-138-65-138 65v500H174v-75h60V420h-60V320L512 160Z"
+  />
+  <path
+    fill="#20D3A5"
+    d="M438 470c0-20 22-32 39-21l164 103c16 10 16 34 0 44L477 699c-17 11-39-1-39-21V470Z"
+  />
+</svg>
