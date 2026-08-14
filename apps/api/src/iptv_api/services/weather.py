@@ -2,7 +2,8 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -43,6 +44,7 @@ _WEATHER_CONDITIONS = {
 }
 _LOCATION_TTL = timedelta(hours=24)
 _WEATHER_TTL = timedelta(minutes=20)
+_FAILURE_COOLDOWN = timedelta(seconds=30)
 _GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 _FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 logger = logging.getLogger(__name__)
@@ -163,6 +165,12 @@ class _CachedWeather:
     fetched_at: datetime
 
 
+@dataclass
+class _QueryLock:
+    lock: asyncio.Lock
+    users: int = 0
+
+
 class WeatherService:
     def __init__(
         self,
@@ -173,6 +181,8 @@ class WeatherService:
         self._now = now or (lambda: datetime.now(UTC))
         self._locations: dict[str, _CachedLocation] = {}
         self._weather: dict[str, _CachedWeather] = {}
+        self._failure_until: dict[str, datetime] = {}
+        self._query_locks: dict[str, _QueryLock] = {}
 
     async def current(self, address: str) -> WeatherSnapshot | None:
         query = city_search_term(address)
@@ -180,6 +190,23 @@ class WeatherService:
             return None
 
         now = self._now()
+        cached_snapshot = self._fresh_snapshot(query, now)
+        if cached_snapshot is not None:
+            return cached_snapshot
+        if self._failure_in_cooldown(query, now):
+            return self._stale_snapshot(query)
+
+        async with self._single_flight(query):
+            now = self._now()
+            cached_snapshot = self._fresh_snapshot(query, now)
+            if cached_snapshot is not None:
+                return cached_snapshot
+            if self._failure_in_cooldown(query, now):
+                return self._stale_snapshot(query)
+
+            return await self._refresh(query, now)
+
+    async def _refresh(self, query: str, now: datetime) -> WeatherSnapshot | None:
         cached_location = self._locations.get(query)
         if (
             cached_location is not None
@@ -191,9 +218,11 @@ class WeatherService:
                 location = await self._provider.geocode(query)
             except (OSError, ValueError):
                 logger.warning("Weather geocoding failed", exc_info=True)
-                return None
+                self._mark_failure(query)
+                return self._stale_snapshot(query)
             if location is None:
-                return None
+                self._mark_failure(query)
+                return self._stale_snapshot(query)
             now = self._now()
             self._locations[query] = _CachedLocation(
                 location=location, fetched_at=now
@@ -207,9 +236,62 @@ class WeatherService:
             snapshot = await self._provider.current(location)
         except (OSError, ValueError):
             logger.warning("Weather lookup failed", exc_info=True)
-            return replace(cached.snapshot, stale=True) if cached else None
+            self._mark_failure(query)
+            return self._stale_snapshot(query)
 
         self._weather[query] = _CachedWeather(
             snapshot=snapshot, fetched_at=self._now()
         )
+        self._failure_until.pop(query, None)
         return snapshot
+
+    def _fresh_snapshot(
+        self, query: str, now: datetime
+    ) -> WeatherSnapshot | None:
+        cached_location = self._locations.get(query)
+        cached_weather = self._weather.get(query)
+        if (
+            cached_location is not None
+            and now - cached_location.fetched_at < _LOCATION_TTL
+            and cached_weather is not None
+            and now - cached_weather.fetched_at < _WEATHER_TTL
+        ):
+            return cached_weather.snapshot
+        return None
+
+    def _stale_snapshot(self, query: str) -> WeatherSnapshot | None:
+        cached = self._weather.get(query)
+        return replace(cached.snapshot, stale=True) if cached else None
+
+    def _failure_in_cooldown(self, query: str, now: datetime) -> bool:
+        retry_at = self._failure_until.get(query)
+        if retry_at is None:
+            return False
+        if now < retry_at:
+            return True
+        self._failure_until.pop(query, None)
+        return False
+
+    def _mark_failure(self, query: str) -> None:
+        now = self._now()
+        self._failure_until = {
+            key: retry_at
+            for key, retry_at in self._failure_until.items()
+            if retry_at > now
+        }
+        self._failure_until[query] = now + _FAILURE_COOLDOWN
+
+    @asynccontextmanager
+    async def _single_flight(self, query: str) -> AsyncIterator[None]:
+        entry = self._query_locks.get(query)
+        if entry is None:
+            entry = _QueryLock(asyncio.Lock())
+            self._query_locks[query] = entry
+        entry.users += 1
+        try:
+            async with entry.lock:
+                yield
+        finally:
+            entry.users -= 1
+            if entry.users == 0 and self._query_locks.get(query) is entry:
+                self._query_locks.pop(query, None)

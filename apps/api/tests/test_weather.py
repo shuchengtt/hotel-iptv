@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import json
 
@@ -29,18 +30,44 @@ class MutableClock:
 @dataclass
 class FakeWeatherProvider:
     location: GeoLocation | None = GeoLocation("南阳", 32.9908, 112.5283)
+    geocode_failure: Exception | None = None
     failure: Exception | None = None
     geocode_calls: int = 0
     current_calls: int = 0
 
     async def geocode(self, query: str) -> GeoLocation | None:
         self.geocode_calls += 1
+        if self.geocode_failure:
+            raise self.geocode_failure
         return self.location
 
     async def current(self, location: GeoLocation) -> WeatherSnapshot:
         self.current_calls += 1
         if self.failure:
             raise self.failure
+        return WeatherSnapshot(
+            city=location.city,
+            condition="晴",
+            temperature_c=26.5,
+            observed_at="2026-08-14T00:00:00+00:00",
+        )
+
+
+@dataclass
+class BlockingWeatherProvider:
+    geocode_calls: int = 0
+    current_calls: int = 0
+    geocode_started: asyncio.Event = field(default_factory=asyncio.Event)
+    release_geocode: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def geocode(self, query: str) -> GeoLocation:
+        self.geocode_calls += 1
+        self.geocode_started.set()
+        await self.release_geocode.wait()
+        return GeoLocation("南阳", 32.9908, 112.5283)
+
+    async def current(self, location: GeoLocation) -> WeatherSnapshot:
+        self.current_calls += 1
         return WeatherSnapshot(
             city=location.city,
             condition="晴",
@@ -173,6 +200,54 @@ async def test_service_refreshes_weather_at_ttl_without_regeocoding() -> None:
     assert provider.current_calls == 2
 
 
+async def test_service_single_flights_concurrent_requests_for_same_address() -> None:
+    provider = BlockingWeatherProvider()
+    service = WeatherService(provider)
+    requests = [
+        asyncio.create_task(service.current("河南省南阳市卧龙区"))
+        for _ in range(12)
+    ]
+    await provider.geocode_started.wait()
+    for _ in range(12):
+        await asyncio.sleep(0)
+    provider.release_geocode.set()
+
+    results = await asyncio.gather(*requests)
+
+    expected = WeatherSnapshot(
+        city="南阳",
+        condition="晴",
+        temperature_c=26.5,
+        observed_at="2026-08-14T00:00:00+00:00",
+    )
+    assert results == [expected] * 12
+    assert provider.geocode_calls == 1
+    assert provider.current_calls == 1
+    assert service._query_locks == {}
+
+
+async def test_service_single_flights_failure_burst_during_cooldown() -> None:
+    clock = MutableClock(datetime(2026, 8, 14, tzinfo=UTC))
+    provider = FakeWeatherProvider()
+    service = WeatherService(provider, now=clock.now)
+    assert await service.current("河南省南阳市") is not None
+    clock.advance(timedelta(minutes=21))
+    provider.failure = OSError("offline")
+
+    results = await asyncio.gather(
+        *(service.current("河南省南阳市") for _ in range(12))
+    )
+
+    assert all(result is not None and result.stale for result in results)
+    assert provider.current_calls == 2
+    assert (await service.current("河南省南阳市")).stale is True
+    assert provider.current_calls == 2
+
+    clock.advance(timedelta(minutes=1))
+    assert (await service.current("河南省南阳市")).stale is True
+    assert provider.current_calls == 3
+
+
 async def test_service_returns_stale_snapshot_when_provider_fails() -> None:
     clock = MutableClock(datetime(2026, 8, 14, tzinfo=UTC))
     provider = FakeWeatherProvider()
@@ -188,6 +263,48 @@ async def test_service_returns_stale_snapshot_when_provider_fails() -> None:
     assert snapshot.stale is True
     assert snapshot.city == original.city
     assert provider.current_calls == 2
+
+
+async def test_service_returns_stale_snapshot_when_expired_geocode_raises() -> None:
+    clock = MutableClock(datetime(2026, 8, 14, tzinfo=UTC))
+    provider = FakeWeatherProvider()
+    service = WeatherService(provider, now=clock.now)
+    assert await service.current("河南省南阳市") is not None
+    clock.advance(timedelta(hours=24, minutes=1))
+    provider.geocode_failure = OSError("offline")
+
+    snapshot = await service.current("河南省南阳市")
+
+    assert snapshot == WeatherSnapshot(
+        city="南阳",
+        condition="晴",
+        temperature_c=26.5,
+        observed_at="2026-08-14T00:00:00+00:00",
+        stale=True,
+    )
+    assert provider.geocode_calls == 2
+    assert provider.current_calls == 1
+
+
+async def test_service_returns_stale_snapshot_when_expired_geocode_has_no_result() -> None:
+    clock = MutableClock(datetime(2026, 8, 14, tzinfo=UTC))
+    provider = FakeWeatherProvider()
+    service = WeatherService(provider, now=clock.now)
+    assert await service.current("河南省南阳市") is not None
+    clock.advance(timedelta(hours=24, minutes=1))
+    provider.location = None
+
+    snapshot = await service.current("河南省南阳市")
+
+    assert snapshot == WeatherSnapshot(
+        city="南阳",
+        condition="晴",
+        temperature_c=26.5,
+        observed_at="2026-08-14T00:00:00+00:00",
+        stale=True,
+    )
+    assert provider.geocode_calls == 2
+    assert provider.current_calls == 1
 
 
 async def test_service_returns_none_for_blank_or_unresolvable_address() -> None:
