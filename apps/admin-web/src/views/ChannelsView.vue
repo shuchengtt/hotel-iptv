@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ArrowDown, ArrowUp, Edit, Upload } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, Delete, Edit, Upload, VideoPlay } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { adminApi } from '@/api/admin'
+import ChannelPreviewDialog from '@/components/ChannelPreviewDialog.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StreamStateBadge from '@/components/StreamStateBadge.vue'
 import { useDraftStore } from '@/stores/draft'
@@ -10,6 +12,9 @@ import type { ChannelDraft, ChannelPatch, ProbeResult, RuntimeStream, SourceType
 
 const draftStore = useDraftStore()
 const runtimeStreams = ref<RuntimeStream[]>([])
+const previewOpen = ref(false)
+const previewChannel = ref<Pick<ChannelDraft, 'number' | 'name'> | null>(null)
+const previewStream = ref<RuntimeStream | null>(null)
 const drawerOpen = ref(false)
 const saving = ref(false)
 const probing = ref(false)
@@ -46,6 +51,27 @@ function edit(channel: ChannelDraft): void {
   probeResult.value = null
   message.value = ''
   drawerOpen.value = true
+}
+
+function preview(channel: ChannelDraft): void {
+  previewChannel.value = { number: channel.number, name: channel.name }
+  previewStream.value = runtime(channel.id) ?? null
+  previewOpen.value = true
+}
+
+async function remove(channel: ChannelDraft): Promise<void> {
+  let confirmed = false
+  try {
+    await ElMessageBox.confirm(
+      `确认删除频道“${channel.name}”？删除后将进入待发布草稿。`,
+      '删除频道',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    )
+    confirmed = true
+    await draftStore.deleteChannel(channel.id)
+  } catch (error) {
+    if (confirmed) ElMessage.error(safeErrorMessage(error))
+  }
 }
 
 function validate(): string {
@@ -224,16 +250,38 @@ onMounted(async () => {
             :data-testid="`toggle-${channel.id}`"
             @click="toggle(channel)"
           >{{ channel.enabled ? '已启用' : '已停用' }}</button>
-          <button
-            type="button"
-            class="icon-command edit-command"
-            :data-testid="`edit-${channel.id}`"
-            title="编辑频道"
-            @click="edit(channel)"
-          ><el-icon><Edit /></el-icon></button>
+          <span class="row-actions">
+            <button
+              type="button"
+              class="icon-command"
+              :data-testid="`preview-${channel.id}`"
+              title="预览已发布频道"
+              @click="preview(channel)"
+            ><el-icon><VideoPlay /></el-icon></button>
+            <button
+              type="button"
+              class="icon-command edit-command"
+              :data-testid="`edit-${channel.id}`"
+              title="编辑频道"
+              @click="edit(channel)"
+            ><el-icon><Edit /></el-icon></button>
+            <button
+              type="button"
+              class="icon-command danger-command"
+              :data-testid="`delete-${channel.id}`"
+              title="删除频道"
+              @click="remove(channel)"
+            ><el-icon><Delete /></el-icon></button>
+          </span>
         </div>
       </div>
     </section>
+
+    <ChannelPreviewDialog
+      v-model="previewOpen"
+      :channel="previewChannel"
+      :stream="previewStream"
+    />
 
     <el-drawer v-model="drawerOpen" title="编辑频道草稿" size="520px" :teleported="false">
       <div class="channel-editor">

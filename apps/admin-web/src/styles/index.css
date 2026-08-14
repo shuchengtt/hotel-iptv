@@ -684,13 +684,13 @@ input {
 }
 
 .channel-table {
-  min-width: 790px;
+  min-width: 850px;
 }
 
 .channel-table-head,
 .channel-table-row {
   display: grid;
-  grid-template-columns: 72px 70px minmax(190px, 1.5fr) 92px 105px 90px 88px 52px;
+  grid-template-columns: 72px 70px minmax(190px, 1.5fr) 92px 105px 90px 88px 104px;
   min-height: 54px;
   align-items: center;
   gap: 12px;

@@ -1,7 +1,8 @@
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
   getHotel: vi.fn(),
@@ -10,6 +11,7 @@ const api = vi.hoisted(() => ({
   listAssets: vi.fn(),
   listRuntimeStreams: vi.fn(),
   updateChannel: vi.fn(),
+  deleteChannel: vi.fn(),
   probeChannel: vi.fn(),
   uploadAsset: vi.fn(),
 }))
@@ -36,13 +38,27 @@ const channels = Array.from({ length: 8 }, (_, index) => ({
   sourceUsername: index === 0 ? 'viewer' : null,
   sourcePassword: index === 0 ? '********' : null,
   sourceHeaders: {},
-  mediaPath: `/live/cctv-${index + 1}`,
+  mediaPath: `/live/draft-cctv-${index + 1}`,
 }))
+
+const ChannelPreviewDialogStub = defineComponent({
+  name: 'ChannelPreviewDialog',
+  props: {
+    modelValue: { type: Boolean, required: true },
+    channel: { type: Object, default: null },
+    stream: { type: Object, default: null },
+  },
+  emits: ['update:modelValue'],
+  template: '<div v-if="modelValue" data-testid="preview-dialog">频道预览</div>',
+})
 
 function mountView() {
   return mount(ChannelsView, {
     attachTo: document.body,
-    global: { plugins: [ElementPlus] },
+    global: {
+      plugins: [ElementPlus],
+      stubs: { ChannelPreviewDialog: ChannelPreviewDialogStub },
+    },
   })
 }
 
@@ -61,6 +77,11 @@ describe('ChannelsView', () => {
       ...channels.find((item) => item.id === id),
       ...patch,
     }))
+    api.deleteChannel.mockResolvedValue(undefined)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   it('renders eight seeded CCTV rows and runtime state', async () => {
@@ -128,5 +149,61 @@ describe('ChannelsView', () => {
     await wrapper.get('[data-testid="toggle-channel-1"]').trigger('click')
     await flushPromises()
     expect(api.updateChannel).toHaveBeenCalledWith('channel-1', { enabled: false })
+  })
+
+  it('passes the published runtime path to the preview dialog', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="preview-channel-1"]').trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.getComponent(ChannelPreviewDialogStub)
+    expect(dialog.props('modelValue')).toBe(true)
+    expect(dialog.props('stream')).toMatchObject({
+      channelId: 'channel-1',
+      mediaPath: '/live/cctv-1',
+      pathReady: true,
+    })
+    expect(dialog.props('stream')).not.toHaveProperty('sourceUrl')
+    expect(dialog.props('stream')).not.toMatchObject({ mediaPath: '/live/draft-cctv-1' })
+  })
+
+  it('deletes only the selected channel draft after confirmation', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="delete-channel-2"]').trigger('click')
+    await flushPromises()
+
+    expect(api.deleteChannel).toHaveBeenCalledWith('channel-2')
+    expect(wrapper.find('[data-testid="channel-row-channel-2"]').exists()).toBe(false)
+  })
+
+  it('does not delete a channel when confirmation is cancelled', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue('cancel')
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="delete-channel-2"]').trigger('click')
+    await flushPromises()
+
+    expect(api.deleteChannel).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="channel-row-channel-2"]').exists()).toBe(true)
+  })
+
+  it('keeps the channel row and reports a deletion API failure', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    const errorMessage = vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
+    api.deleteChannel.mockRejectedValueOnce(new Error('删除失败'))
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="delete-channel-2"]').trigger('click')
+    await flushPromises()
+
+    expect(errorMessage).toHaveBeenCalledWith('删除失败')
+    expect(wrapper.find('[data-testid="channel-row-channel-2"]').exists()).toBe(true)
   })
 })
