@@ -14,6 +14,29 @@ SourceType = Literal["hls", "http_stream", "rtsp"]
 PROBE_TIMEOUT_SECONDS = 30
 PROBE_ATTEMPTS = 2
 
+# Source codecs our relay can ingest and transcode. The relay always re-encodes
+# video to H.264 (libx264) and audio to AAC, so any decodeable source codec is
+# acceptable -- these are the common broadcast/streaming audio codecs ffmpeg
+# reliably decodes and re-encodes to AAC. AC3/EAC3/MP3 are ubiquitous in IPTV
+# HLS sources and were previously (wrongly) rejected because the gate assumed the
+# source audio had to *already* be AAC. See publish.py's "编码不兼容" check.
+VIDEO_TRANSCODABLE_CODECS = frozenset({"h264", "hevc", "h265"})
+AUDIO_TRANSCODABLE_CODECS = frozenset(
+    {
+        "aac",
+        "ac3",
+        "eac3",
+        "mp3",
+        "mp2",
+        "opus",
+        "pcm_s16le",
+        "pcm_s16be",
+        "pcm_s24le",
+        "pcm_s32le",
+        "pcm_f32le",
+    }
+)
+
 
 @dataclass(frozen=True)
 class ProbeResult:
@@ -196,8 +219,8 @@ class SourceProbe:
             frame_rate=frame_rate,
             bitrate_bps=bitrate_bps,
             compatible=(
-                video_codec in {"h264", "hevc", "h265"}
-                and audio_codec == "aac"
+                video_codec in VIDEO_TRANSCODABLE_CODECS
+                and audio_codec in AUDIO_TRANSCODABLE_CODECS
                 and 0 < width <= 1920
                 and 0 < height <= 1080
             ),

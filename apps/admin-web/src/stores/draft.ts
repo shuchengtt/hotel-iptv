@@ -40,6 +40,7 @@ export const useDraftStore = defineStore('draft', () => {
   const loading = ref(false)
   const loaded = ref(false)
   const savedDirtySections = ref<DraftSection[]>([])
+  const publishedRevision = ref(0)
   let serverDraft: DraftSnapshot | null = null
   let loadPromise: Promise<void> | null = null
 
@@ -201,6 +202,7 @@ export const useDraftStore = defineStore('draft', () => {
     const draft = currentDraft()
     if (draft !== null) serverDraft = draft
     savedDirtySections.value = []
+    publishedRevision.value += 1
   }
 
   return {
@@ -211,6 +213,7 @@ export const useDraftStore = defineStore('draft', () => {
     loading,
     loaded,
     savedDirtySections,
+    publishedRevision,
     dirtySections,
     loadDraft,
     editHotel,

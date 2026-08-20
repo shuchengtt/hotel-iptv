@@ -1,5 +1,7 @@
 .worktrees/
 .superpowers/
+.workbuddy/
+.kotlin/
 .env
 __pycache__/
 *.py[cod]

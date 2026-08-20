@@ -129,6 +129,55 @@ def test_probe_rejects_vp9_opus(ffprobe_vp9_opus_payload) -> None:
     assert SourceProbe().parse(ffprobe_vp9_opus_payload).compatible is False
 
 
+def test_probe_accepts_h264_ac3() -> None:
+    """AC3 audio is ubiquitous in IPTV HLS sources and is re-encoded to AAC by
+    the relay (-c:a aac), so it must be accepted at publish time."""
+    result = SourceProbe().parse(
+        {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "width": 1920,
+                    "height": 1080,
+                    "avg_frame_rate": "25/1",
+                    "bit_rate": "4000000",
+                },
+                {"codec_type": "audio", "codec_name": "ac3", "bit_rate": "384000"},
+            ],
+            "format": {"bit_rate": "4400000"},
+        }
+    )
+
+    assert result.compatible is True
+    assert result.audio_codec == "ac3"
+
+
+def test_probe_rejects_unknown_audio() -> None:
+    """Audio codecs the relay cannot re-encode (e.g. exotic/unsupported by ffmpeg)
+    must still be rejected at publish time."""
+    assert (
+        SourceProbe()
+        .parse(
+            {
+                "streams": [
+                    {
+                        "codec_type": "video",
+                        "codec_name": "h264",
+                        "width": 1280,
+                        "height": 720,
+                        "avg_frame_rate": "25/1",
+                    },
+                    {"codec_type": "audio", "codec_name": "flac"},
+                ],
+                "format": {"bit_rate": "2000000"},
+            }
+        )
+        .compatible
+        is False
+    )
+
+
 @pytest.mark.parametrize(
     ("source_type", "url", "requires_rtsp_tcp"),
     [

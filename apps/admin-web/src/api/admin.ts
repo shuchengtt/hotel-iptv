@@ -467,7 +467,7 @@ export const adminApi = {
   },
 
   async publish(): Promise<PublishResult> {
-    const { data } = await http.post<PublishResultApi>('/publish')
+    const { data } = await http.post<PublishResultApi>('/publish', undefined, { timeout: 120_000 })
     return { id: data.id, version: data.version, createdAt: data.created_at, jobId: data.job_id }
   },
 

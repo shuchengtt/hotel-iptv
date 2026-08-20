@@ -198,7 +198,10 @@ class PublishService:
         )
         for result in results:
             if not result.compatible:
-                raise PublishError("直播源编码不兼容，仅支持 H.264/H.265 视频和 AAC 音频")
+                raise PublishError(
+                    "直播源编码不兼容，视频需为 H.264/H.265，"
+                    "音频需为可转码为 AAC 的常见编码（AAC/AC3/EAC3/MP3 等）"
+                )
 
     async def _set_current(self, candidate: PublishedVersion) -> None:
         pointer = await self._session.scalar(

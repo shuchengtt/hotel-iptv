@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, Delete, Edit, Upload, VideoPlay } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -189,13 +189,19 @@ async function uploadLogo(event: Event): Promise<void> {
   }
 }
 
-onMounted(async () => {
-  if (!draftStore.loaded) await draftStore.loadDraft()
+async function refreshRuntimeStreams(): Promise<void> {
   try {
     runtimeStreams.value = await adminApi.listRuntimeStreams()
   } catch {
     runtimeStreams.value = []
   }
+}
+
+watch(() => draftStore.publishedRevision, () => void refreshRuntimeStreams())
+
+onMounted(async () => {
+  if (!draftStore.loaded) await draftStore.loadDraft()
+  await refreshRuntimeStreams()
 })
 </script>
 

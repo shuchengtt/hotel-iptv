@@ -48,6 +48,9 @@ def build_published_snapshot(session: Session) -> PublishedSnapshot:
                 "logo_asset_id": _uuid_text(channel.logo_asset_id),
                 "sort_order": channel.sort_order,
                 "media_path": channel.media_path,
+                "category": channel.category,
+                "subcategory": channel.subcategory,
+                "quality": channel.quality,
             }
             for channel in channels
         ],

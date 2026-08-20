@@ -51,6 +51,7 @@ fun LiveTvScreen(channels: List<Channel>, onBack: () -> Unit) {
         PlayerController(channels, Media3PlaybackEngineFactory(context), scope)
     }
     val state by controller.state.collectAsStateWithLifecycle()
+    val activePlayer by controller.activePlayer.collectAsStateWithLifecycle()
     DisposableEffect(controller) { onDispose(controller::release) }
     LaunchedEffect(Unit) { keyFocus.requestFocus() }
 
@@ -81,11 +82,13 @@ fun LiveTvScreen(channels: List<Channel>, onBack: () -> Unit) {
             factory = { viewContext ->
                 PlayerView(viewContext).apply {
                     useController = false
-                    player = controller.engine.player
+                    // PlayerView defaults to SurfaceView (direct composition) — the cheapest choice for
+                    // several simultaneous players. Avoid TextureView, which copies via GPU and overheats.
+                    player = activePlayer
                     keepScreenOn = true
                 }
             },
-            update = { it.player = controller.engine.player },
+            update = { it.player = activePlayer },
             modifier = Modifier.fillMaxSize(),
         )
         if (state.overlayVisible || state.status != PlaybackStatus.PLAYING) {

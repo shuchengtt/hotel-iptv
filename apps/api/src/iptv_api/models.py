@@ -98,6 +98,11 @@ class DraftChannel(Timestamped, Base):
     source_password_encrypted: Mapped[str | None] = mapped_column(Text)
     source_headers_encrypted: Mapped[dict[str, str]] = mapped_column(JSONB, default=dict, nullable=False)
     media_path: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    # Classification taxonomy (央视频道 / 卫视频道 / 港澳台及国际频道 / 专业轮播与专题频道)
+    category: Mapped[str] = mapped_column(String(64), default="未分类", nullable=False)
+    subcategory: Mapped[str | None] = mapped_column(String(64))
+    quality: Mapped[str | None] = mapped_column(String(8))
+    meta: Mapped[dict[str, object]] = mapped_column("metadata", JSONB, default=dict, nullable=False)
 
 
 class DraftAnnouncement(Timestamped, Base):

@@ -21,6 +21,7 @@ services:
       - ./infra/mediamtx/mediamtx.yml:/mediamtx.yml:ro
     ports:
       - "8554:8554/tcp"
+      - "8888:8888/tcp"
     healthcheck:
       test: ["CMD", "/mediamtx", "--version"]
       interval: 5s

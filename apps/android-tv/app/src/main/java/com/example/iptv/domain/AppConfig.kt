@@ -34,6 +34,7 @@ data class Channel(
     @SerialName("sort_order") val sortOrder: Int,
     @SerialName("logo_url") val logoUrl: String? = null,
     @SerialName("rtsp_url") val rtspUrl: String,
+    @SerialName("hls_url") val hlsUrl: String? = null,
 )
 
 @Serializable
@@ -56,8 +57,10 @@ fun PublishedConfig.validate(): PublishedConfig {
     channels.forEach { channel ->
         require(channel.id.isNotBlank() && channel.name.isNotBlank()) { "频道信息不完整" }
         require(channel.number > 0) { "频道号必须大于 0" }
-        require(runCatching { URI(channel.rtspUrl).scheme.equals("rtsp", true) }.getOrDefault(false)) {
-            "频道 ${channel.number} 的 RTSP 地址无效"
+        val rtspOk = runCatching { URI(channel.rtspUrl).scheme.equals("rtsp", true) }.getOrDefault(false)
+        val hlsOk = channel.hlsUrl?.let { runCatching { URI(it).scheme in setOf("http", "https") }.getOrDefault(false) } ?: false
+        require(rtspOk || hlsOk) {
+            "频道 ${channel.number} 的播放地址无效"
         }
     }
     return this

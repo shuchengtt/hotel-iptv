@@ -206,7 +206,7 @@ describe('adminApi 发布、运行状态、终端和历史契约', () => {
     const current = await adminApi.getCurrentPublishedVersion()
     const job = await adminApi.getPublishJob('job-id')
 
-    expect(httpMock.post).toHaveBeenCalledWith('/publish')
+    expect(httpMock.post).toHaveBeenCalledWith('/publish', undefined, { timeout: 120_000 })
     expect(httpMock.get).toHaveBeenNthCalledWith(1, '/publish/current')
     expect(httpMock.get).toHaveBeenNthCalledWith(2, '/publish/jobs/job-id')
     expect(result).toEqual({ id: 'version-id', version: 2, createdAt: 'now', jobId: 'job-id' })

@@ -127,6 +127,9 @@ async def project_terminal_configuration(
     rtsp_authority = _host_for_url(host)
     if settings.public_rtsp_port:
         rtsp_authority = f"{rtsp_authority}:{settings.public_rtsp_port}"
+    hls_authority = _host_for_url(host)
+    if settings.public_hls_port:
+        hls_authority = f"{hls_authority}:{settings.public_hls_port}"
 
     return {
         "version": version.version,
@@ -139,6 +142,7 @@ async def project_terminal_configuration(
                 assets,
                 api_base_url,
                 rtsp_authority=rtsp_authority,
+                hls_authority=hls_authority,
             )
             for channel in channels
         ],
@@ -288,6 +292,7 @@ def _project_channel(
     api_base_url: str,
     *,
     rtsp_authority: str,
+    hls_authority: str,
 ) -> dict[str, object]:
     media_path = _media_path(value.get("media_path"))
     return {
@@ -300,6 +305,7 @@ def _project_channel(
         ),
         "logo_url": _asset_url(value.get("logo_asset_id"), assets, api_base_url),
         "rtsp_url": f"rtsp://{rtsp_authority}{media_path}",
+        "hls_url": f"http://{hls_authority}{media_path}/index.m3u8",
     }
 
 

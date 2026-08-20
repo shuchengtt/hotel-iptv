@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
 vi.mock('@/api/admin', () => ({ adminApi: api }))
 
 import ChannelsView from '@/views/ChannelsView.vue'
+import { useDraftStore } from '@/stores/draft'
 
 const hotel = {
   id: 'hotel-1', name: '演示酒店', logoAssetId: null, welcomeMessage: '欢迎入住',
@@ -167,6 +168,29 @@ describe('ChannelsView', () => {
     })
     expect(dialog.props('stream')).not.toHaveProperty('sourceUrl')
     expect(dialog.props('stream')).not.toMatchObject({ mediaPath: '/live/draft-cctv-1' })
+  })
+
+  it('refreshes runtime streams after a configuration is published', async () => {
+    api.listRuntimeStreams
+      .mockResolvedValueOnce([
+        { channelId: 'channel-1', number: 1, name: 'CCTV-1', mediaPath: '/live/cctv-1', state: 'starting', retryCount: 0, lastError: null, lastStartedAt: 'now', pathReady: false, publishers: 0, readers: 0 },
+      ])
+      .mockResolvedValueOnce([
+        { channelId: 'channel-1', number: 1, name: 'CCTV-1', mediaPath: '/live/cctv-1', state: 'running', retryCount: 0, lastError: null, lastStartedAt: 'now', pathReady: true, publishers: 1, readers: 0 },
+      ])
+    const wrapper = mountView()
+    await flushPromises()
+
+    useDraftStore().markPublished()
+    await flushPromises()
+    await wrapper.get('[data-testid="preview-channel-1"]').trigger('click')
+
+    expect(api.listRuntimeStreams).toHaveBeenCalledTimes(2)
+    expect(wrapper.getComponent(ChannelPreviewDialogStub).props('stream')).toMatchObject({
+      channelId: 'channel-1',
+      state: 'running',
+      pathReady: true,
+    })
   })
 
   it('deletes only the selected channel draft after confirmation', async () => {
