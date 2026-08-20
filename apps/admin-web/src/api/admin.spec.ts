@@ -35,6 +35,9 @@ const channelApi = {
   source_username: 'viewer',
   source_password: '********',
   source_headers: { Authorization: '********' },
+  source_mode: 'multicast',
+  multicast_address: '239.3.1.129',
+  multicast_port: 8008,
   media_path: '/live/cctv1',
 }
 
@@ -73,6 +76,9 @@ describe('adminApi 草稿与资源契约', () => {
       sourceType: 'rtsp',
       sourceUrl: 'rtsp://example/live',
       sourceHeaders: { Authorization: '********' },
+      sourceMode: 'multicast',
+      multicastAddress: '239.3.1.129',
+      multicastPort: 8008,
       mediaPath: '/live/cctv1',
     })
     expect(draft.announcements[0]).toMatchObject({
@@ -117,9 +123,17 @@ describe('adminApi 草稿与资源契约', () => {
       sourceUsername: 'user',
       sourcePassword: 'pass',
       sourceHeaders: { Authorization: 'secret' },
+      sourceMode: 'unicast',
+      multicastAddress: '239.3.1.129',
+      multicastPort: 8008,
     })
     await adminApi.getChannel('channel-1')
-    await adminApi.updateChannel('channel-1', { sortOrder: 2 })
+    await adminApi.updateChannel('channel-1', {
+      sortOrder: 2,
+      sourceMode: 'multicast',
+      multicastAddress: '239.3.1.129',
+      multicastPort: 8008,
+    })
     await adminApi.deleteChannel('channel-1')
     await adminApi.createAnnouncement({
       title: '通知',
@@ -147,8 +161,16 @@ describe('adminApi 草稿与资源契约', () => {
       source_username: 'user',
       source_password: 'pass',
       source_headers: { Authorization: 'secret' },
+      source_mode: 'unicast',
+      multicast_address: '239.3.1.129',
+      multicast_port: 8008,
     }))
-    expect(httpMock.patch).toHaveBeenNthCalledWith(2, '/draft/channels/channel-1', { sort_order: 2 })
+    expect(httpMock.patch).toHaveBeenNthCalledWith(2, '/draft/channels/channel-1', {
+      sort_order: 2,
+      source_mode: 'multicast',
+      multicast_address: '239.3.1.129',
+      multicast_port: 8008,
+    })
     expect(httpMock.post).toHaveBeenNthCalledWith(2, '/draft/announcements', expect.objectContaining({
       starts_at: '2026-08-13T08:00:00+08:00',
       ends_at: '2026-08-14T08:00:00+08:00',

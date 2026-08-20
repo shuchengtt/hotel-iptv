@@ -25,7 +25,8 @@ const message = ref('')
 const form = reactive<ChannelDraft>({
   id: '', number: 1, name: '', slug: '', logoAssetId: null, sortOrder: 0,
   enabled: false, sourceType: 'rtsp', sourceUrl: '', sourceUsername: null,
-  sourcePassword: null, sourceHeaders: {}, mediaPath: '',
+  sourcePassword: null, sourceHeaders: {}, sourceMode: 'unicast',
+  multicastAddress: '', multicastPort: null, mediaPath: '',
 })
 
 function clone<T>(value: T): T {

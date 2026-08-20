@@ -48,6 +48,9 @@ interface ChannelApi {
   source_username: string | null
   source_password: string | null
   source_headers: Record<string, string>
+  source_mode: ChannelDraft['sourceMode']
+  multicast_address: string
+  multicast_port: number | null
   media_path: string
 }
 
@@ -204,6 +207,9 @@ function mapChannel(value: ChannelApi): ChannelDraft {
     sourceUsername: value.source_username,
     sourcePassword: value.source_password,
     sourceHeaders: { ...value.source_headers },
+    sourceMode: value.source_mode,
+    multicastAddress: value.multicast_address,
+    multicastPort: value.multicast_port,
     mediaPath: value.media_path,
   }
 }
@@ -270,6 +276,9 @@ function channelPayload(value: ChannelPatch): Record<string, unknown> {
     source_username: value.sourceUsername,
     source_password: value.sourcePassword,
     source_headers: value.sourceHeaders,
+    source_mode: value.sourceMode,
+    multicast_address: value.multicastAddress,
+    multicast_port: value.multicastPort,
   })
 }
 

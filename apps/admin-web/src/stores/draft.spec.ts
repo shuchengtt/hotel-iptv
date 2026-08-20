@@ -50,6 +50,9 @@ const channel: ChannelDraft = {
   sourceUsername: null,
   sourcePassword: null,
   sourceHeaders: {},
+  sourceMode: 'unicast',
+  multicastAddress: '',
+  multicastPort: null,
   mediaPath: '/live/cctv-1',
 }
 

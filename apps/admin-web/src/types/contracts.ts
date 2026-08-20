@@ -1,4 +1,5 @@
 export type SourceType = 'hls' | 'http_stream' | 'rtsp'
+export type SourceMode = 'unicast' | 'multicast'
 export type DraftSection = 'hotel' | 'channels' | 'announcements'
 
 export interface HotelDraft {
@@ -27,6 +28,9 @@ export interface ChannelDraft {
   sourceUsername: string | null
   sourcePassword: string | null
   sourceHeaders: Record<string, string>
+  sourceMode: SourceMode
+  multicastAddress: string
+  multicastPort: number | null
   mediaPath: string
 }
 
