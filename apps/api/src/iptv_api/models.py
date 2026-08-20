@@ -83,6 +83,14 @@ class DraftChannel(Timestamped, Base):
             "(source_type = 'rtsp' AND source_url ~* '^rtsp://')",
             name="ck_draft_channels_source_scheme",
         ),
+        CheckConstraint(
+            "source_mode IN ('unicast', 'multicast')",
+            name="ck_draft_channels_source_mode",
+        ),
+        CheckConstraint(
+            "multicast_port IS NULL OR multicast_port BETWEEN 1 AND 65535",
+            name="ck_draft_channels_multicast_port",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
@@ -97,6 +105,9 @@ class DraftChannel(Timestamped, Base):
     source_username: Mapped[str | None] = mapped_column(String(255))
     source_password_encrypted: Mapped[str | None] = mapped_column(Text)
     source_headers_encrypted: Mapped[dict[str, str]] = mapped_column(JSONB, default=dict, nullable=False)
+    source_mode: Mapped[str] = mapped_column(String(16), default="unicast", nullable=False)
+    multicast_address: Mapped[str] = mapped_column(String(45), default="", nullable=False)
+    multicast_port: Mapped[int | None] = mapped_column(Integer)
     media_path: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     # Classification taxonomy (央视频道 / 卫视频道 / 港澳台及国际频道 / 专业轮播与专题频道)
     category: Mapped[str] = mapped_column(String(64), default="未分类", nullable=False)

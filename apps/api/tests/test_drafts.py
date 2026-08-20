@@ -64,6 +64,9 @@ async def admin_client(db_session):
             "source_username": channel.source_username,
             "source_password_encrypted": channel.source_password_encrypted,
             "source_headers_encrypted": dict(channel.source_headers_encrypted),
+            "source_mode": channel.source_mode,
+            "multicast_address": channel.multicast_address,
+            "multicast_port": channel.multicast_port,
             "media_path": channel.media_path,
         }
         for channel in channels
@@ -164,6 +167,67 @@ async def test_channel_source_secrets_are_encrypted_and_masked(
     await db_session.refresh(channel)
     assert channel.source_password_encrypted not in (None, "source-password")
     assert "source-token" not in json.dumps(channel.source_headers_encrypted)
+
+
+@pytest.mark.asyncio
+async def test_channel_persists_multicast_without_changing_unicast_secrets(
+    admin_client, db_session
+) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv1")
+    )
+    assert channel is not None
+    original_url = channel.source_url
+    original_password = channel.source_password_encrypted
+    original_headers = dict(channel.source_headers_encrypted)
+
+    response = await admin_client.patch(
+        f"/api/v1/admin/draft/channels/{channel.id}",
+        json={
+            "source_mode": "multicast",
+            "multicast_address": "239.3.1.129",
+            "multicast_port": 8008,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["source_mode"] == "multicast"
+    assert response.json()["multicast_address"] == "239.3.1.129"
+    assert response.json()["multicast_port"] == 8008
+    await db_session.refresh(channel)
+    assert channel.source_url == original_url
+    assert channel.source_password_encrypted == original_password
+    assert channel.source_headers_encrypted == original_headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "source_mode": "multicast",
+            "multicast_address": "192.168.1.10",
+            "multicast_port": 8008,
+        },
+        {
+            "source_mode": "multicast",
+            "multicast_address": "239.3.1.129",
+        },
+    ],
+)
+async def test_channel_rejects_invalid_multicast_source(
+    admin_client, db_session, payload
+) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv2")
+    )
+    assert channel is not None
+
+    response = await admin_client.patch(
+        f"/api/v1/admin/draft/channels/{channel.id}", json=payload
+    )
+
+    assert response.status_code == 422
 
 
 @pytest.mark.asyncio

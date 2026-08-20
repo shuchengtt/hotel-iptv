@@ -1,3 +1,4 @@
+import ipaddress
 import re
 from datetime import datetime
 from typing import Annotated, Literal
@@ -66,6 +67,9 @@ class ChannelFields(StrictModel):
     source_username: str | None = Field(default=None, max_length=255)
     source_password: str | None = Field(default=None, max_length=4096)
     source_headers: dict[str, str] = Field(default_factory=dict)
+    source_mode: Literal["unicast", "multicast"] = "unicast"
+    multicast_address: str = Field(default="", max_length=45)
+    multicast_port: int | None = Field(default=None, ge=1, le=65535)
 
     @field_validator("name")
     @classmethod
@@ -77,6 +81,9 @@ class ChannelFields(StrictModel):
     @model_validator(mode="after")
     def validate_source(self):
         _validate_source(self.source_type, self.source_url, self.source_headers)
+        _validate_multicast_source(
+            self.source_mode, self.multicast_address, self.multicast_port
+        )
         return self
 
 
@@ -92,6 +99,9 @@ class ChannelPatch(StrictModel):
     source_username: str | None = Field(default=None, max_length=255)
     source_password: str | None = Field(default=None, max_length=4096)
     source_headers: dict[str, str] | None = None
+    source_mode: Literal["unicast", "multicast"] | None = None
+    multicast_address: str | None = Field(default=None, max_length=45)
+    multicast_port: int | None = Field(default=None, ge=1, le=65535)
 
     @field_validator("name")
     @classmethod
@@ -143,6 +153,24 @@ def _validate_source(source_type: str, source_url: str, headers: dict[str, str])
         raise ValueError("直播源请求头无效")
 
 
+def _validate_multicast_source(
+    source_mode: str, multicast_address: str, multicast_port: int | None
+) -> None:
+    address = multicast_address.strip()
+    if not address and multicast_port is None and source_mode == "unicast":
+        return
+    if not address:
+        raise ValueError("组播地址不能为空")
+    try:
+        parsed = ipaddress.IPv4Address(address)
+    except ipaddress.AddressValueError as exc:
+        raise ValueError("组播地址必须是有效的 IPv4 地址") from exc
+    if not parsed.is_multicast:
+        raise ValueError("组播地址必须位于 IPv4 组播范围")
+    if multicast_port is None:
+        raise ValueError("组播端口不能为空")
+
+
 async def _require_assets(db: AsyncSession, asset_ids: list[UUID | None]) -> None:
     required = {asset_id for asset_id in asset_ids if asset_id is not None}
     if not required:
@@ -186,6 +214,9 @@ def _channel_read(channel: DraftChannel) -> dict:
         "source_headers": {
             key: MASK for key in channel.source_headers_encrypted
         },
+        "source_mode": channel.source_mode,
+        "multicast_address": channel.multicast_address,
+        "multicast_port": channel.multicast_port,
         "media_path": channel.media_path,
     }
 
@@ -296,6 +327,9 @@ async def create_channel(
         source_headers_encrypted={
             key: encrypt_source_secret(value) for key, value in payload.source_headers.items()
         },
+        source_mode=payload.source_mode,
+        multicast_address=payload.multicast_address.strip(),
+        multicast_port=payload.multicast_port,
         media_path=f"/live/{payload.slug}",
     )
     db.add(channel)
@@ -330,8 +364,14 @@ async def patch_channel(
     source_type = values.get("source_type", channel.source_type)
     source_url = values.get("source_url", channel.source_url)
     headers = values.get("source_headers")
+    source_mode = values.get("source_mode", channel.source_mode)
+    multicast_address = values.get("multicast_address", channel.multicast_address) or ""
+    multicast_port = values.get("multicast_port", channel.multicast_port)
     try:
         _validate_source(source_type, source_url, headers or {})
+        _validate_multicast_source(
+            source_mode, multicast_address, multicast_port
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -349,6 +389,8 @@ async def patch_channel(
         channel.source_headers_encrypted = {
             key: encrypt_source_secret(value) for key, value in header_values.items()
         }
+    if "multicast_address" in values:
+        values["multicast_address"] = (values["multicast_address"] or "").strip()
     if "slug" in values:
         channel.media_path = f"/live/{values['slug']}"
     for key, value in values.items():
