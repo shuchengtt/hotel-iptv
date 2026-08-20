@@ -166,6 +166,23 @@ class PlayerController(
     private val pool = LinkedHashMap<String, PlaybackEngine>(16, 0.75f, true)
     private var maintainJob: Job? = null
 
+    private val activeListener = object : PlaybackEngine.Listener {
+        override fun onPlaying() {
+            Log.d("IptvPlayer", "onPlaying: ${channels[index].id}")
+            _state.value = _state.value.copy(status = PlaybackStatus.PLAYING)
+            scheduleOverlayHide()
+        }
+
+        override fun onError(message: String) {
+            Log.d("IptvPlayer", "onError: ${channels[index].id} -> $message")
+            _state.value = _state.value.copy(
+                status = PlaybackStatus.ERROR,
+                errorMessage = message,
+                overlayVisible = true,
+            )
+        }
+    }
+
     init {
         playCurrent()
     }
@@ -294,23 +311,6 @@ class PlayerController(
                     evictTarget--
                 }
             }
-        }
-    }
-
-    private val activeListener = object : PlaybackEngine.Listener {
-        override fun onPlaying() {
-            Log.d("IptvPlayer", "onPlaying: ${channels[index].id}")
-            _state.value = _state.value.copy(status = PlaybackStatus.PLAYING)
-            scheduleOverlayHide()
-        }
-
-        override fun onError(message: String) {
-            Log.d("IptvPlayer", "onError: ${channels[index].id} -> $message")
-            _state.value = _state.value.copy(
-                status = PlaybackStatus.ERROR,
-                errorMessage = message,
-                overlayVisible = true,
-            )
         }
     }
 

@@ -116,14 +116,20 @@ def stream_manager() -> StreamManager:
     )
 
 
-def test_command_uses_copy_and_internal_rtmp(stream_manager, stream_spec) -> None:
+def test_command_reencodes_for_fast_zapping_and_internal_rtmp(
+    stream_manager, stream_spec
+) -> None:
     command = stream_manager.build_command(stream_spec, "/live/cctv1")
 
-    assert command[command.index("-c") + 1] == "copy"
+    assert command[command.index("-c:v") + 1] == "libx264"
+    assert command[command.index("-preset") + 1] == "veryfast"
+    assert command[command.index("-tune") + 1] == "zerolatency"
+    assert command[command.index("-g") + 1] == "25"
+    assert command[command.index("-force_key_frames") + 1] == "expr:gte(t,n_forced*1)"
+    assert command[command.index("-c:a") + 1] == "aac"
     assert command.count("-rtsp_transport") == 1
     assert command[command.index("-f") + 1] == "flv"
     assert command[-1] == "rtmp://mediamtx:1935/live/cctv1"
-    assert "libx264" not in command
     assert command[command.index("-map") + 1] == "0:v:0"
     assert "0:a:0?" in command
 
@@ -136,7 +142,8 @@ def test_command_supports_each_input_type(
         replace(stream_spec, source_type=source_type), "/live/cctv1"
     )
 
-    assert "-c" in command and command[command.index("-c") + 1] == "copy"
+    assert command[command.index("-c:v") + 1] == "libx264"
+    assert command[command.index("-c:a") + 1] == "aac"
     assert command[-1] == "rtmp://mediamtx:1935/live/cctv1"
 
 

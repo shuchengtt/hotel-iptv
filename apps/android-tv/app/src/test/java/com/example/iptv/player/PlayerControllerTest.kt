@@ -45,13 +45,13 @@ class PlayerControllerTest {
         controller.toggleChannelList()
         assertFalse(controller.state.value.channelListVisible)
 
-        factory.engine.listener?.onError("lost")
+        factory.engines.single { it.currentListener != null }.currentListener?.onError("lost")
         assertEquals(PlaybackStatus.ERROR, controller.state.value.status)
-        val calls = factory.engine.playCount
+        val calls = factory.prepareCount
         controller.retry()
-        assertEquals(calls + 1, factory.engine.playCount)
+        assertEquals(calls + 1, factory.prepareCount)
         controller.release()
-        assertTrue(factory.engine.released)
+        assertTrue(factory.engines.all { it.released })
     }
 
     private fun channels() = listOf(
@@ -71,23 +71,36 @@ class PlayerControllerTest {
 }
 
 private class FakeEngineFactory : PlaybackEngineFactory {
-    val engine = FakeEngine()
+    val engines = mutableListOf<FakeEngine>()
     var forceTcp = false
+    var prepareCount = 0
+
     override fun create(forceRtpTcp: Boolean): PlaybackEngine {
         forceTcp = forceRtpTcp
-        return engine
+        return FakeEngine { prepareCount += 1 }.also(engines::add)
     }
 }
 
-private class FakeEngine : PlaybackEngine {
+private class FakeEngine(private val onPrepare: () -> Unit) : PlaybackEngine {
     override val player = null
-    var listener: PlaybackEngine.Listener? = null
-    var playCount = 0
+    var currentListener: PlaybackEngine.Listener? = null
     var released = false
 
+    override fun prepare(channel: Channel) {
+        onPrepare()
+    }
+
+    override fun setActive(active: Boolean) = Unit
+
+    override fun setListener(listener: PlaybackEngine.Listener?) {
+        currentListener = listener
+    }
+
+    override fun seekToLive() = Unit
+
     override fun play(channel: Channel, listener: PlaybackEngine.Listener) {
-        this.listener = listener
-        playCount += 1
+        currentListener = listener
+        prepare(channel)
     }
 
     override fun release() {
