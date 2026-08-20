@@ -129,9 +129,8 @@ def test_probe_rejects_vp9_opus(ffprobe_vp9_opus_payload) -> None:
     assert SourceProbe().parse(ffprobe_vp9_opus_payload).compatible is False
 
 
-def test_probe_accepts_h264_ac3() -> None:
-    """AC3 audio is ubiquitous in IPTV HLS sources and is re-encoded to AAC by
-    the relay (-c:a aac), so it must be accepted at publish time."""
+def test_probe_rejects_h264_ac3_for_remuxing() -> None:
+    """AC3 cannot pass the H.264/H.265 plus AAC remux-only gate."""
     result = SourceProbe().parse(
         {
             "streams": [
@@ -149,7 +148,7 @@ def test_probe_accepts_h264_ac3() -> None:
         }
     )
 
-    assert result.compatible is True
+    assert result.compatible is False
     assert result.audio_codec == "ac3"
 
 

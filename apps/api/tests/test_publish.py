@@ -48,6 +48,7 @@ class FakeProbe:
 
 class FakeStreamManager:
     def __init__(self) -> None:
+        self.events: list[str] = []
         self.candidates: list[tuple[UUID, object]] = []
         self.ready_paths: list[tuple[str, int]] = []
         self.activated = []
@@ -59,6 +60,7 @@ class FakeStreamManager:
         self.fail_restore = False
 
     async def start_candidate(self, job_id, spec) -> str:
+        self.events.append(f"candidate:{spec.slug}")
         self.candidates.append((job_id, spec))
         return f"/_candidate/{job_id}/{spec.slug}"
 
@@ -68,6 +70,7 @@ class FakeStreamManager:
             raise TimeoutError("候选流未就绪")
 
     async def activate(self, spec) -> None:
+        self.events.append(f"activate:{spec.slug}")
         self.activated.append(spec)
 
     async def restore(self, specs: list) -> None:
@@ -76,6 +79,7 @@ class FakeStreamManager:
             raise RuntimeError("restore exploded")
 
     async def stop_candidates(self, job_id: UUID) -> None:
+        self.events.append("stop-candidates")
         self.stopped_candidates.append(job_id)
         if self.fail_stop_candidates:
             raise RuntimeError("cleanup exploded")
@@ -245,6 +249,9 @@ async def test_publish_switches_only_after_candidate_and_production_are_ready(
     assert [spec.source_url for spec in manager.activated] == [
         "rtsp://new.example/cctv1"
     ]
+    assert manager.events.index("stop-candidates") < manager.events.index(
+        "activate:cctv1"
+    )
     assert manager.stopped_candidates == [result.job_id]
     assert hub.events == [{"type": "config_published", "version": result.version}]
     job = await get_publish_job(db_session, result.job_id)

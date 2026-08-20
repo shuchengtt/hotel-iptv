@@ -170,22 +170,10 @@ class StreamManager:
                 "0:v:0",
                 "-map",
                 "0:a:0?",
-                # Route C: re-encode video with a short GOP so every newly-connected client
-                # (RTSP / HLS / WebRTC) receives an IDR within ~1s -> fast channel zapping.
-                # Audio is re-encoded to AAC too, so video+audio share one timeline and the
-                # RTSP A/V drift we saw with -c copy is gone.
-                "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-tune", "zerolatency",
-                "-g", "25",
-                "-force_key_frames", "expr:gte(t,n_forced*1)",
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac",
-                "-b:a", "128k",
+                "-c",
+                "copy",
                 "-fflags",
                 "+genpts",
-                "-flags",
-                "+global_header",
                 "-avoid_negative_ts",
                 "make_zero",
                 "-f",

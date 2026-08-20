@@ -111,6 +111,10 @@ class PublishService:
                 )
             )
 
+            # Public IPTV sources commonly allow only one connection per client.
+            # Release validated candidates before opening production publishers.
+            await self._stream_manager.stop_candidates(job_id)
+
             await asyncio.gather(
                 *(self._stream_manager.activate(spec) for spec in changed_specs)
             )
@@ -135,7 +139,7 @@ class PublishService:
                     "message": "配置发布成功",
                 },
             )
-            await self._finalize_runtime(job_id, removed_ids)
+            await self._finalize_runtime(removed_ids)
             await self._session.commit()
         except asyncio.CancelledError:
             await self._rollback_runtime(
@@ -200,7 +204,7 @@ class PublishService:
             if not result.compatible:
                 raise PublishError(
                     "直播源编码不兼容，视频需为 H.264/H.265，"
-                    "音频需为可转码为 AAC 的常见编码（AAC/AC3/EAC3/MP3 等）"
+                    "音频需为 AAC（当前为只转封装模式）"
                 )
 
     async def _set_current(self, candidate: PublishedVersion) -> None:
@@ -272,10 +276,7 @@ class PublishService:
                 logger.exception("Failed to restore production streams during rollback")
         return errors
 
-    async def _finalize_runtime(
-        self, job_id: UUID, removed_ids: set[UUID]
-    ) -> None:
-        await self._stream_manager.stop_candidates(job_id)
+    async def _finalize_runtime(self, removed_ids: set[UUID]) -> None:
         for channel_id in removed_ids:
             await self._stream_manager.stop(channel_id)
 
