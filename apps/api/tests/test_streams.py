@@ -173,7 +173,19 @@ def test_command_remuxes_udp_multicast_without_unicast_options(
 
 
 @pytest.mark.parametrize("source_type", ["hls", "http_stream"])
-def test_http_inputs_can_catch_up_to_the_live_edge(
+def test_http_inputs_are_paced_at_the_native_frame_rate(
+    stream_manager, stream_spec, source_type
+) -> None:
+    command = stream_manager.build_command(
+        replace(stream_spec, source_type=source_type), "/live/cctv1"
+    )
+
+    assert command.count("-re") == 1
+    assert command.index("-re") < command.index("-i")
+
+
+@pytest.mark.parametrize("source_type", ["rtsp", "udp_multicast"])
+def test_non_http_inputs_are_not_rate_limited(
     stream_manager, stream_spec, source_type
 ) -> None:
     command = stream_manager.build_command(

@@ -4,6 +4,9 @@ metrics: false
 pprof: false
 playback: false
 
+# Absorb short HLS remux bursts before they reach RTSP readers.
+writeQueueSize: 1024
+
 # Control API access is anonymous only inside Compose's private backend network.
 # Port 9997 is intentionally not published by compose.yaml.
 authMethod: internal
