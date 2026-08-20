@@ -15,7 +15,11 @@ from iptv_api.dependencies import session_factory as default_session_factory
 from iptv_api.models import CurrentPublishedVersion, PublishedVersion, StreamRuntime
 from iptv_api.security import MASK, decrypt_source_secret
 from iptv_api.services.mediamtx import MediaMtxClient
-from iptv_api.services.source_input import SourceType
+from iptv_api.services.source_input import (
+    SourceType,
+    published_multicast_source_url,
+    published_source_mode,
+)
 
 
 StreamState = Literal["disabled", "starting", "running", "reconnecting", "error"]
@@ -394,6 +398,28 @@ async def load_current_stream_specs(session: AsyncSession) -> list[StreamSpec]:
         channel_id = UUID(_required_text(private, "id"))
         public = public_channels.get(str(channel_id))
         if public is None:
+            continue
+        try:
+            source_mode = published_source_mode(private)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+        if source_mode == "multicast":
+            try:
+                source_url = published_multicast_source_url(private)
+            except ValueError as exc:
+                raise ValueError(str(exc)) from exc
+            specs.append(
+                StreamSpec(
+                    channel_id=channel_id,
+                    slug=_required_text(private, "slug"),
+                    source_type="udp_multicast",
+                    source_url=source_url,
+                    source_headers={},
+                    source_username=None,
+                    source_password=None,
+                    output_path=_required_text(public, "media_path"),
+                )
+            )
             continue
         source_type = _required_text(private, "source_type")
         if source_type not in {"hls", "http_stream", "rtsp"}:

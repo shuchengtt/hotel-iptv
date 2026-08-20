@@ -592,6 +592,73 @@ async def test_load_current_stream_specs_accepts_legacy_plaintext_url(
     specs = await load_current_stream_specs(db_session)
 
     assert specs[0].source_url == "rtsp://legacy.example/live"
+    assert specs[0].source_type == "rtsp"
+
+
+@pytest.mark.asyncio
+async def test_load_current_stream_specs_resolves_selected_multicast_source(
+    db_session,
+) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv1")
+    )
+    assert channel is not None
+    await db_session.execute(delete(CurrentPublishedVersion))
+    version = PublishedVersion(
+        public_payload={
+            "channels": [
+                {
+                    "id": str(channel.id),
+                    "slug": "cctv1",
+                    "media_path": "/live/cctv1",
+                }
+            ]
+        },
+        private_source_payload_encrypted={
+            "channels": [
+                {
+                    "id": str(channel.id),
+                    "slug": "cctv1",
+                    "source_mode": "multicast",
+                    "source_type": "rtsp",
+                    "source_url_encrypted": encrypt_source_secret(
+                        "rtsp://retained.example/live"
+                    ),
+                    "source_username": "retained-user",
+                    "source_password_encrypted": encrypt_source_secret(
+                        "retained-password"
+                    ),
+                    "source_headers_encrypted": {
+                        "X-Retained": encrypt_source_secret("retained-header")
+                    },
+                    "multicast_address": "239.3.1.129",
+                    "multicast_port": 8008,
+                }
+            ]
+        },
+    )
+    db_session.add(version)
+    await db_session.flush()
+    db_session.add(CurrentPublishedVersion(published_version_id=version.id))
+    await db_session.flush()
+
+    specs = await load_current_stream_specs(db_session)
+
+    assert specs == [
+        StreamSpec(
+            channel_id=channel.id,
+            slug="cctv1",
+            source_type="udp_multicast",
+            source_url=(
+                "udp://@239.3.1.129:8008?"
+                "reuse=1&fifo_size=5000000&overrun_nonfatal=1&timeout=5000000"
+            ),
+            source_headers={},
+            source_username=None,
+            source_password=None,
+            output_path="/live/cctv1",
+        )
+    ]
 
 
 async def _eventually(predicate, attempts: int = 100) -> None:

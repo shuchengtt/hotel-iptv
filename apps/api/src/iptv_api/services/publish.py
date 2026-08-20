@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, cast
 from uuid import UUID, uuid4
@@ -17,6 +18,10 @@ from iptv_api.models import (
 from iptv_api.schemas import build_published_snapshot
 from iptv_api.security import decrypt_source_secret
 from iptv_api.services.probe import ProbeError, SourceCredentials, SourceProbe
+from iptv_api.services.source_input import (
+    published_multicast_source_url,
+    published_source_mode,
+)
 from iptv_api.services.streams import SourceType, StreamManager, StreamSpec
 
 
@@ -46,6 +51,15 @@ class PublishJobRead(BaseModel):
 
 class PublishError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class _ResolvedSource:
+    source_type: SourceType
+    source_url: str
+    source_headers: dict[str, str]
+    source_username: str | None
+    source_password: str | None
 
 
 class PublishInProgress(PublishError):
@@ -93,8 +107,9 @@ class PublishService:
             await self._session.flush()
 
             new_specs = _stream_specs(candidate)
-            await self._probe_all(candidate)
             changed_specs = _changed_specs(old_specs, new_specs)
+            changed_ids = {spec.channel_id for spec in changed_specs}
+            await self._probe_all(candidate, changed_ids)
             removed_ids = _removed_channel_ids(old_specs, new_specs)
 
             runtime_started = bool(changed_specs or removed_ids)
@@ -193,11 +208,13 @@ class PublishService:
             return None
         return await self._session.get(PublishedVersion, pointer.published_version_id)
 
-    async def _probe_all(self, candidate: PublishedVersion) -> None:
+    async def _probe_all(
+        self, candidate: PublishedVersion, channel_ids: set[UUID]
+    ) -> None:
         results = await asyncio.gather(
             *(
                 asyncio.to_thread(self._source_probe.probe, source)
-                for source in _source_credentials(candidate)
+                for source in _source_credentials(candidate, channel_ids)
             )
         )
         for result in results:
@@ -320,47 +337,54 @@ def _stream_specs(version: PublishedVersion) -> list[StreamSpec]:
         public = public_channels.get(str(channel_id))
         if public is None:
             raise PublishError("发布快照中的频道公开信息不完整")
-        source_type = _required_text(private, "source_type")
-        if source_type not in {"hls", "http_stream", "rtsp"}:
-            raise PublishError("发布快照中的直播源类型无效")
-        encrypted_headers = private.get("source_headers_encrypted", {})
-        if not isinstance(encrypted_headers, Mapping):
-            raise PublishError("发布快照中的直播源请求头无效")
-        encrypted_password = private.get("source_password_encrypted")
+        source = _selected_source(private)
         specs.append(
             StreamSpec(
                 channel_id=channel_id,
                 slug=_required_text(private, "slug"),
-                source_type=cast(SourceType, source_type),
-                source_url=_source_url(private),
-                source_headers={
-                    str(key): decrypt_source_secret(str(value))
-                    for key, value in encrypted_headers.items()
-                },
-                source_username=_optional_text(private.get("source_username")),
-                source_password=(
-                    decrypt_source_secret(str(encrypted_password))
-                    if encrypted_password
-                    else None
-                ),
+                source_type=source.source_type,
+                source_url=source.source_url,
+                source_headers=source.source_headers,
+                source_username=source.source_username,
+                source_password=source.source_password,
                 output_path=_required_text(public, "media_path"),
             )
         )
     return specs
 
 
-def _source_credentials(version: PublishedVersion) -> list[SourceCredentials]:
+def _source_credentials(
+    version: PublishedVersion, channel_ids: set[UUID]
+) -> list[SourceCredentials]:
     credentials: list[SourceCredentials] = []
     for private in _private_channels(version):
-        source_type = _required_text(private, "source_type")
-        if source_type not in {"hls", "http_stream", "rtsp"}:
-            raise PublishError("发布快照中的直播源类型无效")
-        headers = private.get("source_headers_encrypted", {})
-        if not isinstance(headers, Mapping):
-            raise PublishError("发布快照中的直播源请求头无效")
+        channel_id = UUID(_required_text(private, "id"))
+        if channel_id not in channel_ids:
+            continue
+        try:
+            mode = published_source_mode(private)
+        except ValueError as exc:
+            raise PublishError(str(exc)) from exc
+        if mode == "multicast":
+            try:
+                source_url = published_multicast_source_url(private)
+            except ValueError as exc:
+                raise PublishError(str(exc)) from exc
+            credentials.append(
+                SourceCredentials(
+                    source_type="udp_multicast",
+                    source_url=source_url,
+                    source_username=None,
+                    source_password_encrypted=None,
+                    source_headers_encrypted={},
+                )
+            )
+            continue
+        source_type = _unicast_source_type(private)
+        headers = _encrypted_headers(private)
         credentials.append(
             SourceCredentials(
-                source_type=cast(SourceType, source_type),
+                source_type=source_type,
                 source_url=_source_url(private),
                 source_username=_optional_text(private.get("source_username")),
                 source_password_encrypted=_optional_text(
@@ -372,6 +396,54 @@ def _source_credentials(version: PublishedVersion) -> list[SourceCredentials]:
             )
         )
     return credentials
+
+
+def _selected_source(private: Mapping[str, object]) -> _ResolvedSource:
+    try:
+        mode = published_source_mode(private)
+    except ValueError as exc:
+        raise PublishError(str(exc)) from exc
+    if mode == "multicast":
+        try:
+            source_url = published_multicast_source_url(private)
+        except ValueError as exc:
+            raise PublishError(str(exc)) from exc
+        return _ResolvedSource(
+            source_type="udp_multicast",
+            source_url=source_url,
+            source_headers={},
+            source_username=None,
+            source_password=None,
+        )
+    encrypted_password = private.get("source_password_encrypted")
+    return _ResolvedSource(
+        source_type=_unicast_source_type(private),
+        source_url=_source_url(private),
+        source_headers={
+            key: decrypt_source_secret(value)
+            for key, value in _encrypted_headers(private).items()
+        },
+        source_username=_optional_text(private.get("source_username")),
+        source_password=(
+            decrypt_source_secret(str(encrypted_password))
+            if encrypted_password
+            else None
+        ),
+    )
+
+
+def _unicast_source_type(private: Mapping[str, object]) -> SourceType:
+    source_type = _required_text(private, "source_type")
+    if source_type not in {"hls", "http_stream", "rtsp"}:
+        raise PublishError("发布快照中的直播源类型无效")
+    return cast(SourceType, source_type)
+
+
+def _encrypted_headers(private: Mapping[str, object]) -> dict[str, str]:
+    headers = private.get("source_headers_encrypted", {})
+    if not isinstance(headers, Mapping):
+        raise PublishError("发布快照中的直播源请求头无效")
+    return {str(key): str(value) for key, value in headers.items()}
 
 
 def _private_channels(version: PublishedVersion) -> list[Mapping[str, object]]:

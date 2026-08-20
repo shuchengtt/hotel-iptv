@@ -77,6 +77,9 @@ def build_published_snapshot(session: Session) -> PublishedSnapshot:
                 "source_username": channel.source_username,
                 "source_password_encrypted": channel.source_password_encrypted,
                 "source_headers_encrypted": channel.source_headers_encrypted,
+                "source_mode": channel.source_mode,
+                "multicast_address": channel.multicast_address,
+                "multicast_port": channel.multicast_port,
             }
             for channel in channels
         ]

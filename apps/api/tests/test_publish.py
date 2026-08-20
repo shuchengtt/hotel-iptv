@@ -139,12 +139,16 @@ async def publish_state(db_session) -> PublishState:
     )
     original_channels = {
         item.id: {
+            "name": item.name,
             "enabled": item.enabled,
             "source_type": item.source_type,
             "source_url": item.source_url,
             "source_username": item.source_username,
             "source_password_encrypted": item.source_password_encrypted,
             "source_headers_encrypted": dict(item.source_headers_encrypted),
+            "source_mode": item.source_mode,
+            "multicast_address": item.multicast_address,
+            "multicast_port": item.multicast_port,
         }
         for item in channels
     }
@@ -272,6 +276,59 @@ async def test_publish_switches_only_after_candidate_and_production_are_ready(
     )
     assert private["source_password_encrypted"] != "new-password"
     assert "new-secret" not in str(private)
+
+
+@pytest.mark.asyncio
+async def test_publish_skips_probe_when_only_channel_metadata_changes(
+    db_session, publish_state
+) -> None:
+    channel = publish_state.channel
+    channel.name = f"{channel.name}（更新）"
+    channel.source_mode = "unicast"
+    channel.source_type = "rtsp"
+    channel.source_url = "rtsp://old.example/cctv1"
+    channel.source_username = None
+    channel.source_password_encrypted = None
+    channel.source_headers_encrypted = {}
+    probe = FakeProbe(compatible=False)
+    manager = FakeStreamManager()
+    service = PublishService(db_session, probe, manager, FakeWsHub())
+
+    result = await service.publish(publish_state.actor_id)
+
+    current = await db_session.scalar(select(CurrentPublishedVersion))
+    assert current is not None
+    assert current.published_version_id == result.id
+    assert probe.sources == []
+    assert manager.candidates == []
+    assert manager.activated == []
+
+
+@pytest.mark.asyncio
+async def test_multicast_probe_failure_keeps_current_version(
+    db_session, publish_state
+) -> None:
+    channel = publish_state.channel
+    channel.source_mode = "multicast"
+    channel.multicast_address = "239.3.1.129"
+    channel.multicast_port = 8008
+    probe = FakeProbe(compatible=False)
+    manager = FakeStreamManager()
+    hub = FakeWsHub()
+    service = PublishService(db_session, probe, manager, hub)
+
+    with pytest.raises(PublishRejected):
+        await service.publish(publish_state.actor_id)
+
+    current = await db_session.scalar(select(CurrentPublishedVersion))
+    assert current is not None
+    assert current.published_version_id == publish_state.old_version_id
+    assert len(probe.sources) == 1
+    assert probe.sources[0].source_type == "udp_multicast"
+    assert probe.sources[0].source_url.startswith("udp://@239.3.1.129:8008?")
+    assert manager.candidates == []
+    assert manager.activated == []
+    assert hub.events == []
 
 
 @pytest.mark.asyncio

@@ -434,6 +434,9 @@ async def test_snapshot_excludes_private_source_data(db_session) -> None:
     channel.source_username = "private-user"
     channel.source_password_encrypted = "encrypted-password"
     channel.source_headers_encrypted = {"authorization": "encrypted-header"}
+    channel.source_mode = "multicast"
+    channel.multicast_address = "239.3.1.129"
+    channel.multicast_port = 8008
     await db_session.flush()
 
     snapshot = await db_session.run_sync(build_published_snapshot)
@@ -445,6 +448,9 @@ async def test_snapshot_excludes_private_source_data(db_session) -> None:
     assert "encrypted-password" not in public_payload
     assert "private-cctv1" not in private_payload
     private_channel = snapshot.private_source_payload["channels"][0]
+    assert private_channel["source_mode"] == "multicast"
+    assert private_channel["multicast_address"] == "239.3.1.129"
+    assert private_channel["multicast_port"] == 8008
     assert decrypt_source_secret(private_channel["source_url_encrypted"]) == (
         "rtsp://upstream.example/private-cctv1"
     )
