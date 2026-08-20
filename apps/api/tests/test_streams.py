@@ -122,6 +122,7 @@ def test_command_remuxes_without_reencoding_to_internal_rtmp(
     command = stream_manager.build_command(stream_spec, "/live/cctv1")
 
     assert command[command.index("-c") + 1] == "copy"
+    assert command[command.index("-fflags") + 1] == "+genpts+discardcorrupt"
     assert "libx264" not in command
     assert "aac" not in command
     assert command.count("-rtsp_transport") == 1
@@ -145,14 +146,14 @@ def test_command_supports_each_input_type(
 
 
 @pytest.mark.parametrize("source_type", ["hls", "http_stream"])
-def test_http_inputs_are_read_at_native_rate(
+def test_http_inputs_can_catch_up_to_the_live_edge(
     stream_manager, stream_spec, source_type
 ) -> None:
     command = stream_manager.build_command(
         replace(stream_spec, source_type=source_type), "/live/cctv1"
     )
 
-    assert command.index("-re") < command.index("-i")
+    assert "-re" not in command
 
 
 def test_command_description_redacts_source_credentials(

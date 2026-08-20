@@ -2,6 +2,7 @@ package com.example.iptv.player
 
 import com.example.iptv.domain.Channel
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.junit.Assert.assertEquals
@@ -11,6 +12,30 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerControllerTest {
+    @Test
+    fun `live playback uses a bounded low latency buffer`() {
+        assertEquals(1_000, LivePlaybackTuning.MIN_BUFFER_MS)
+        assertEquals(2_000, LivePlaybackTuning.MAX_BUFFER_MS)
+        assertEquals(250, LivePlaybackTuning.PLAYBACK_BUFFER_MS)
+        assertEquals(500, LivePlaybackTuning.REBUFFER_PLAYBACK_MS)
+    }
+
+    @Test
+    fun `only one playback engine remains allocated while changing channels`() = runTest {
+        val factory = FakeEngineFactory()
+        val controller = PlayerController(channels(), factory, this)
+        runCurrent()
+
+        assertEquals(1, factory.engines.count { !it.released })
+
+        val firstEngine = factory.engines.single { !it.released }
+        controller.channelUp()
+        runCurrent()
+
+        assertTrue(firstEngine.released)
+        assertEquals(1, factory.engines.count { !it.released })
+    }
+
     @Test
     fun `player always requests TCP and channel navigation wraps`() = runTest {
         val factory = FakeEngineFactory()

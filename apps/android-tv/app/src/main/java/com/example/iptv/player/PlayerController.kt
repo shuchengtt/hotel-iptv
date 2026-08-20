@@ -52,6 +52,13 @@ fun interface PlaybackEngineFactory {
     fun create(forceRtpTcp: Boolean): PlaybackEngine
 }
 
+internal object LivePlaybackTuning {
+    const val MIN_BUFFER_MS = 1_000
+    const val MAX_BUFFER_MS = 2_000
+    const val PLAYBACK_BUFFER_MS = 250
+    const val REBUFFER_PLAYBACK_MS = 500
+}
+
 class Media3PlaybackEngineFactory(private val context: Context) : PlaybackEngineFactory {
     override fun create(forceRtpTcp: Boolean): PlaybackEngine = Media3PlaybackEngine(context, forceRtpTcp)
 }
@@ -60,18 +67,13 @@ class Media3PlaybackEngineFactory(private val context: Context) : PlaybackEngine
 private class Media3PlaybackEngine(context: Context, forceRtpTcp: Boolean) : PlaybackEngine {
     private val rtspFactory = RtspMediaSource.Factory().setForceUseRtpTcp(forceRtpTcp)
     private val hlsFactory = HlsMediaSource.Factory(DefaultHttpDataSource.Factory())
-    // Low-latency buffer tuning (M3UAndroid zapping proven idea): keep the *playback* threshold low
-    // (500ms) so the first frame shows as soon as an IDR arrives instead of waiting for a big buffer.
-    // IMPORTANT (Media3 1.5.1): DefaultLoadControl.Builder only exposes setBufferDurationsMs(min,max,
-    // bufferForPlayback, bufferForRebuffer). The 5th duration bufferForPlaybackAfterRebufferMs is fixed
-    // at its 5000ms default and is asserted to be <= minBufferMs. So minBufferMs MUST be >= 5000 here,
-    // otherwise player construction throws IllegalArgumentException and the app crashes on launch.
+    // Keep a small live buffer: RTSP runs on the hotel LAN and reconnects instead of retaining stale data.
     private val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            5000, // minBufferMs  (>= default bufferForPlaybackAfterRebufferMs 5000)
-            7000, // maxBufferMs
-            500,  // bufferForPlaybackMs  — low startup threshold => fast first frame
-            5000, // bufferForRebufferMs  (<= maxBufferMs)
+            LivePlaybackTuning.MIN_BUFFER_MS,
+            LivePlaybackTuning.MAX_BUFFER_MS,
+            LivePlaybackTuning.PLAYBACK_BUFFER_MS,
+            LivePlaybackTuning.REBUFFER_PLAYBACK_MS,
         )
         .build()
     private val exoPlayer: ExoPlayer = ExoPlayer.Builder(context)
@@ -144,11 +146,6 @@ class PlayerController(
     private val engineFactory: PlaybackEngineFactory,
     private val scope: CoroutineScope,
     startChannelId: String? = null,
-    private val warmRadius: Int = 2,
-    // Hard cap on simultaneously prepared players. Most TV-box SoCs only allow a handful of
-    // hardware decoder instances at once (M3UAndroid hit this, too); beyond the cap we evict
-    // the least-recently-used engine so a weak box never runs out of decoders.
-    private val maxPoolSize: Int = 5,
 ) {
     val channels: List<Channel> = channels.sortedWith(compareBy<Channel> { it.sortOrder }.thenBy { it.number })
     private var index = this.channels.indexOfFirst { it.id == startChannelId }.takeIf { it >= 0 } ?: 0
@@ -160,11 +157,7 @@ class PlayerController(
     private val _activePlayer = MutableStateFlow<Player?>(null)
     val activePlayer: StateFlow<Player?> = _activePlayer.asStateFlow()
 
-    // channelId -> prepared engine. Warm neighbors stay connected+buffered (playWhenReady=false)
-    // so a switch to them renders from an already-received IDR with no reconnect wait.
-    // accessOrder=true so iteration order is LRU; used by the safety eviction below.
-    private val pool = LinkedHashMap<String, PlaybackEngine>(16, 0.75f, true)
-    private var maintainJob: Job? = null
+    private var activeEngine: PlaybackEngine? = null
 
     private val activeListener = object : PlaybackEngine.Listener {
         override fun onPlaying() {
@@ -227,23 +220,14 @@ class PlayerController(
     fun release() {
         numericCommit?.cancel()
         overlayHide?.cancel()
-        maintainJob?.cancel()
-        pool.values.forEach(PlaybackEngine::release)
-        pool.clear()
+        activeEngine?.release()
+        activeEngine = null
+        _activePlayer.value = null
     }
 
     private fun switchTo(newIndex: Int) {
         index = newIndex
         playCurrent()
-    }
-
-    private fun engineFor(channel: Channel): PlaybackEngine {
-        return pool[channel.id] ?: run {
-            val engine = engineFactory.create(true)
-            engine.prepare(channel)
-            pool[channel.id] = engine
-            engine
-        }
     }
 
     private fun playCurrent(forceRecreate: Boolean = false) {
@@ -255,63 +239,12 @@ class PlayerController(
             numericInput = "",
             overlayVisible = true,
         )
-        if (forceRecreate) {
-            pool.remove(channel.id)?.release()
-        }
-        // `wasWarm` tells us the engine already exists (pre-buffered neighbour) — on resume we must
-        // seek to the live edge, otherwise it keeps showing the stale frame from when it was last on.
-        val wasWarm = pool.containsKey(channel.id)
-        Log.d("IptvPlayer", "connecting: ${channel.id} warm=$wasWarm")
-        val engine = engineFor(channel)
-        // Demote every other engine to warm (connected, buffered, not rendering, no status listener).
-        // Snapshot via toList() so we don't accidentally bump LRU access order during iteration.
-        pool.values.toList().forEach { other ->
-            if (other !== engine) {
-                other.setActive(false)
-                other.setListener(null)
-            }
-        }
-        engine.setListener(activeListener)
-        engine.setActive(true)
-        if (wasWarm) engine.seekToLive()
+        Log.d("IptvPlayer", "connecting: ${channel.id} recreate=$forceRecreate")
+        activeEngine?.release()
+        val engine = engineFactory.create(true)
+        activeEngine = engine
+        engine.play(channel, activeListener)
         _activePlayer.value = engine.player
-        maintainJob?.cancel()
-        maintainJob = scope.launch { maintainPool() }
-    }
-
-    private fun maintainPool() {
-        val lo = (index - warmRadius).coerceAtLeast(0)
-        val hi = (index + warmRadius).coerceAtMost(channels.size - 1)
-        val keep = (lo..hi).mapTo(mutableSetOf()) { channels[it].id }
-        for (i in lo..hi) {
-            val neighbor = channels[i]
-            if (neighbor.id == channels[index].id) continue
-            val warm = engineFor(neighbor)
-            warm.setActive(false)
-        }
-        val iterator = pool.entries.iterator()
-        while (iterator.hasNext()) {
-            val (id, engine) = iterator.next()
-            if (id !in keep) {
-                engine.release()
-                iterator.remove()
-            }
-        }
-        // Safety net: never exceed the hardware decoder budget. Evict least-recently-used engines
-        // (iteration order is LRU thanks to accessOrder=true) while keeping the active channel.
-        var evictTarget = pool.size - maxPoolSize
-        if (evictTarget > 0) {
-            val evictIt = pool.entries.iterator()
-            val activeId = channels[index].id
-            while (evictIt.hasNext() && evictTarget > 0) {
-                val (id, engine) = evictIt.next()
-                if (id != activeId) {
-                    engine.release()
-                    evictIt.remove()
-                    evictTarget--
-                }
-            }
-        }
     }
 
     private fun scheduleOverlayHide() {

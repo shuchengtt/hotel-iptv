@@ -151,9 +151,6 @@ class StreamManager:
         elif spec.source_type != "hls":
             raise ValueError("不支持的直播源类型")
 
-        if spec.source_type in {"hls", "http_stream"}:
-            command.append("-re")
-
         if spec.source_headers:
             header_lines = "".join(
                 f"{key}: {value}\r\n" for key, value in spec.source_headers.items()
@@ -173,7 +170,7 @@ class StreamManager:
                 "-c",
                 "copy",
                 "-fflags",
-                "+genpts",
+                "+genpts+discardcorrupt",
                 "-avoid_negative_ts",
                 "make_zero",
                 "-f",

@@ -21,6 +21,7 @@ from iptv_api.services.mediamtx import (
 )
 from iptv_api.services.probe import (
     ProbeParseError,
+    ProbeExecutionError,
     ProbeTimeout,
     SourceCredentials,
     SourceProbe,
@@ -223,6 +224,51 @@ def test_probe_decrypts_credentials_only_for_runner(
     assert "Authorization: Bearer private-header" in command
 
 
+def test_probe_runs_short_strict_decode_validation(ffprobe_h264_aac_payload) -> None:
+    runner = FakeRunner(json.dumps(ffprobe_h264_aac_payload))
+
+    result = SourceProbe(runner=runner).probe(
+        SourceCredentials(
+            source_type="hls",
+            source_url="https://fixture/live/index.m3u8",
+            source_username=None,
+            source_password_encrypted=None,
+            source_headers_encrypted={},
+        )
+    )
+
+    assert result.compatible is True
+    assert len(runner.commands) == 2
+    command, timeout_seconds = runner.commands[1]
+    assert command[0] == "ffmpeg"
+    assert command[command.index("-t") + 1] == "5"
+    assert command[command.index("-err_detect") + 1] == "explode"
+    assert "-xerror" in command
+    assert command[-3:] == ["-f", "null", "-"]
+    assert timeout_seconds == 30
+
+
+def test_probe_rejects_source_when_strict_decode_fails(
+    ffprobe_h264_aac_payload,
+) -> None:
+    class DecodeFailureRunner:
+        def run(self, command: list[str], timeout_seconds: int) -> str:
+            if command[0] == "ffmpeg":
+                raise ProbeExecutionError()
+            return json.dumps(ffprobe_h264_aac_payload)
+
+    with pytest.raises(ProbeExecutionError):
+        SourceProbe(runner=DecodeFailureRunner()).probe(
+            SourceCredentials(
+                source_type="hls",
+                source_url="https://fixture/live/index.m3u8",
+                source_username=None,
+                source_password_encrypted=None,
+                source_headers_encrypted={},
+            )
+        )
+
+
 def test_probe_retries_one_transient_timeout(ffprobe_h264_aac_payload) -> None:
     class FlakyRunner:
         def __init__(self) -> None:
@@ -247,7 +293,7 @@ def test_probe_retries_one_transient_timeout(ffprobe_h264_aac_payload) -> None:
     )
 
     assert result.compatible is True
-    assert runner.calls == 2
+    assert runner.calls == 3
 
 
 def test_probe_rejects_non_object_json_root() -> None:

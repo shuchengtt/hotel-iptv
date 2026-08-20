@@ -153,22 +153,59 @@ class SourceProbe:
         command.append(source_url)
         return command
 
+    def build_decode_command(
+        self,
+        source_type: SourceType,
+        source_url: str,
+        headers: Mapping[str, str] | None = None,
+    ) -> list[str]:
+        self._validate_source(source_type, source_url)
+        command = [
+            "ffmpeg",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-xerror",
+            "-err_detect",
+            "explode",
+            "-protocol_whitelist",
+            self._protocol_whitelists[source_type],
+        ]
+        if source_type == "rtsp":
+            command.extend(["-rtsp_transport", "tcp"])
+        if headers:
+            command.extend(["-headers", self._header_value(headers)])
+        command.extend(
+            [
+                "-i",
+                source_url,
+                "-t",
+                "5",
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-f",
+                "null",
+                "-",
+            ]
+        )
+        return command
+
     def probe(self, source: SourceCredentials) -> ProbeResult:
         command = self._build_execution_command(source)
-        for attempt in range(PROBE_ATTEMPTS):
-            try:
-                output = self._runner.run(command, PROBE_TIMEOUT_SECONDS)
-                break
-            except (ProbeTimeout, ProbeExecutionError):
-                if attempt == PROBE_ATTEMPTS - 1:
-                    raise
+        output = self._run_with_retries(command)
         try:
             payload = json.loads(output)
         except (TypeError, json.JSONDecodeError) as exc:
             raise ProbeParseError() from exc
         if not isinstance(payload, Mapping):
             raise ProbeParseError()
-        return self.parse(payload)
+        result = self.parse(payload)
+        if result.compatible:
+            self._run_with_retries(self._build_decode_execution_command(source))
+        return result
 
     def parse(self, payload: Mapping[str, Any]) -> ProbeResult:
         streams = payload.get("streams")
@@ -209,6 +246,18 @@ class SourceProbe:
         )
 
     def _build_execution_command(self, source: SourceCredentials) -> list[str]:
+        source_url, headers = self._execution_source(source)
+        return self.build_command(source.source_type, source_url, headers)
+
+    def _build_decode_execution_command(
+        self, source: SourceCredentials
+    ) -> list[str]:
+        source_url, headers = self._execution_source(source)
+        return self.build_decode_command(source.source_type, source_url, headers)
+
+    def _execution_source(
+        self, source: SourceCredentials
+    ) -> tuple[str, dict[str, str]]:
         try:
             headers = {
                 key: decrypt_source_secret(value)
@@ -224,7 +273,16 @@ class SourceProbe:
         source_url = self._url_with_credentials(
             source.source_url, source.source_username, password
         )
-        return self.build_command(source.source_type, source_url, headers)
+        return source_url, headers
+
+    def _run_with_retries(self, command: list[str]) -> str:
+        for attempt in range(PROBE_ATTEMPTS):
+            try:
+                return self._runner.run(command, PROBE_TIMEOUT_SECONDS)
+            except (ProbeTimeout, ProbeExecutionError):
+                if attempt == PROBE_ATTEMPTS - 1:
+                    raise
+        raise AssertionError("unreachable")
 
     @staticmethod
     def _validate_source(source_type: str, source_url: str) -> None:

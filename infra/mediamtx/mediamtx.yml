@@ -27,7 +27,7 @@ rtspAddress: :8554
 rtmp: true
 hls: true
 hlsAddress: :8888
-hlsAlwaysRemux: true
+hlsAlwaysRemux: false
 hlsVariant: fmp4
 webrtc: true
 webrtcAddress: :8889

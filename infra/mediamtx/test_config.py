@@ -33,7 +33,7 @@ class MediaMtxConfigTest(unittest.TestCase):
         self.assertRegex(config, re.compile(r"paths:\s*all_others:\s*$", re.MULTILINE))
         self.assertNotRegex(compose, r'"?9997:9997')
         self.assertNotRegex(compose, r'"?1935:1935')
-        self.assertNotRegex(compose, r'"?8888:8888')
+        self.assertIn('"8888:8888/tcp"', compose)
 
 
 if __name__ == "__main__":
