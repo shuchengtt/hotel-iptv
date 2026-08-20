@@ -1,16 +1,17 @@
+import ipaddress
 import json
 import os
 import signal
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from iptv_api.security import decrypt_source_secret
+from iptv_api.services.source_input import SourceType
 
 
-SourceType = Literal["hls", "http_stream", "rtsp"]
 PROBE_TIMEOUT_SECONDS = 30
 PROBE_ATTEMPTS = 2
 
@@ -123,6 +124,7 @@ class SourceProbe:
         "hls": "crypto,data,http,https,tcp,tls",
         "http_stream": "crypto,data,http,https,tcp,tls",
         "rtsp": "rtsp,tcp",
+        "udp_multicast": "udp",
     }
 
     def __init__(self, runner: ProbeRunner | None = None) -> None:
@@ -286,7 +288,7 @@ class SourceProbe:
 
     @staticmethod
     def _validate_source(source_type: str, source_url: str) -> None:
-        if source_type not in {"hls", "http_stream", "rtsp"}:
+        if source_type not in {"hls", "http_stream", "rtsp", "udp_multicast"}:
             raise ProbeInputError()
         parsed = urlsplit(source_url)
         scheme = parsed.scheme.lower()
@@ -294,9 +296,22 @@ class SourceProbe:
             source_type == "hls" and scheme in {"http", "https"} and parsed.path.lower().endswith(".m3u8")
         ) or (
             source_type == "http_stream" and scheme in {"http", "https"}
-        ) or (source_type == "rtsp" and scheme == "rtsp")
+        ) or (source_type == "rtsp" and scheme == "rtsp") or (
+            source_type == "udp_multicast"
+            and scheme == "udp"
+            and SourceProbe._is_multicast_hostname(parsed.hostname)
+        )
         if not valid or not parsed.hostname:
             raise ProbeInputError()
+
+    @staticmethod
+    def _is_multicast_hostname(hostname: str | None) -> bool:
+        if hostname is None:
+            return False
+        try:
+            return ipaddress.IPv4Address(hostname).is_multicast
+        except ipaddress.AddressValueError:
+            return False
 
     @staticmethod
     def _header_value(headers: Mapping[str, str]) -> str:

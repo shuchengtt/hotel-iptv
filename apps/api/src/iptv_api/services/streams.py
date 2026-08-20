@@ -15,9 +15,9 @@ from iptv_api.dependencies import session_factory as default_session_factory
 from iptv_api.models import CurrentPublishedVersion, PublishedVersion, StreamRuntime
 from iptv_api.security import MASK, decrypt_source_secret
 from iptv_api.services.mediamtx import MediaMtxClient
+from iptv_api.services.source_input import SourceType
 
 
-SourceType = Literal["hls", "http_stream", "rtsp"]
 StreamState = Literal["disabled", "starting", "running", "reconnecting", "error"]
 ProcessFactory = Callable[..., Awaitable["ManagedProcess"]]
 Sleep = Callable[[float], Awaitable[None]]
@@ -148,6 +148,8 @@ class StreamManager:
                     "2",
                 ]
             )
+        elif spec.source_type == "udp_multicast":
+            pass
         elif spec.source_type != "hls":
             raise ValueError("不支持的直播源类型")
 

@@ -27,6 +27,7 @@ from iptv_api.services.assets import (
     validate_and_store_image,
 )
 from iptv_api.services.probe import ProbeError, SourceCredentials, SourceProbe
+from iptv_api.services.source_input import multicast_source_url
 
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin-content"])
@@ -427,13 +428,29 @@ async def probe_channel(
     channel = await db.get(DraftChannel, channel_id)
     if channel is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="频道不存在")
-    source = SourceCredentials(
-        source_type=channel.source_type,
-        source_url=channel.source_url,
-        source_username=channel.source_username,
-        source_password_encrypted=channel.source_password_encrypted,
-        source_headers_encrypted=channel.source_headers_encrypted,
-    )
+    if channel.source_mode == "multicast":
+        if not channel.multicast_address or channel.multicast_port is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="组播源配置不完整",
+            )
+        source = SourceCredentials(
+            source_type="udp_multicast",
+            source_url=multicast_source_url(
+                channel.multicast_address, channel.multicast_port
+            ),
+            source_username=None,
+            source_password_encrypted=None,
+            source_headers_encrypted={},
+        )
+    else:
+        source = SourceCredentials(
+            source_type=channel.source_type,
+            source_url=channel.source_url,
+            source_username=channel.source_username,
+            source_password_encrypted=channel.source_password_encrypted,
+            source_headers_encrypted=channel.source_headers_encrypted,
+        )
     try:
         result = await run_in_threadpool(source_probe.probe, source)
     except ProbeError as exc:

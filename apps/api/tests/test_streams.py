@@ -133,7 +133,9 @@ def test_command_remuxes_without_reencoding_to_internal_rtmp(
     assert "0:a:0?" in command
 
 
-@pytest.mark.parametrize("source_type", ["hls", "http_stream", "rtsp"])
+@pytest.mark.parametrize(
+    "source_type", ["hls", "http_stream", "rtsp", "udp_multicast"]
+)
 def test_command_supports_each_input_type(
     stream_manager, stream_spec, source_type
 ) -> None:
@@ -143,6 +145,31 @@ def test_command_supports_each_input_type(
 
     assert command[command.index("-c") + 1] == "copy"
     assert command[-1] == "rtmp://mediamtx:1935/live/cctv1"
+
+
+def test_command_remuxes_udp_multicast_without_unicast_options(
+    stream_manager, stream_spec
+) -> None:
+    source_url = (
+        "udp://@239.3.1.129:8008?"
+        "reuse=1&fifo_size=5000000&overrun_nonfatal=1&timeout=5000000"
+    )
+    multicast_spec = replace(
+        stream_spec,
+        source_type="udp_multicast",
+        source_url=source_url,
+        source_headers={},
+        source_username=None,
+        source_password=None,
+    )
+
+    command = stream_manager.build_command(multicast_spec, "/live/cctv1")
+
+    assert command[command.index("-i") + 1] == source_url
+    assert command[command.index("-c") + 1] == "copy"
+    assert "-rtsp_transport" not in command
+    assert "-reconnect" not in command
+    assert "-headers" not in command
 
 
 @pytest.mark.parametrize("source_type", ["hls", "http_stream"])

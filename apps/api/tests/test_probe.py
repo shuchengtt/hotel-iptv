@@ -185,6 +185,11 @@ def test_probe_rejects_unknown_audio() -> None:
         ("http_stream", "http://fixture/live/channel.ts", False),
         ("http_stream", "https://fixture/live/channel.ts", False),
         ("rtsp", "rtsp://fixture/source/cctv1", True),
+        (
+            "udp_multicast",
+            "udp://@239.3.1.129:8008?reuse=1&fifo_size=5000000&overrun_nonfatal=1&timeout=5000000",
+            False,
+        ),
     ],
 )
 def test_probe_builds_supported_input_commands(
@@ -197,6 +202,20 @@ def test_probe_builds_supported_input_commands(
     assert command[command.index("-protocol_whitelist") + 1]
     if requires_rtsp_tcp:
         assert command[command.index("-rtsp_transport") + 1] == "tcp"
+
+
+def test_probe_builds_udp_multicast_command_without_unicast_options() -> None:
+    source_url = (
+        "udp://@239.3.1.129:8008?"
+        "reuse=1&fifo_size=5000000&overrun_nonfatal=1&timeout=5000000"
+    )
+
+    command = SourceProbe().build_command("udp_multicast", source_url)
+
+    assert command[-1] == source_url
+    assert command[command.index("-protocol_whitelist") + 1] == "udp"
+    assert "-rtsp_transport" not in command
+    assert "-headers" not in command
 
 
 def test_probe_decrypts_credentials_only_for_runner(
@@ -524,6 +543,63 @@ async def test_probe_route_uses_persisted_draft_without_mutating_it(
             channel.source_username,
             channel.source_password_encrypted,
             channel.source_headers_encrypted,
+        ) = original
+        await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_probe_route_uses_selected_multicast_source_without_mutating_it(
+    probe_client, db_session, monkeypatch, ffprobe_h264_aac_payload
+) -> None:
+    channel = await db_session.scalar(
+        select(DraftChannel).where(DraftChannel.slug == "cctv1")
+    )
+    assert channel is not None
+    original = (
+        channel.source_mode,
+        channel.multicast_address,
+        channel.multicast_port,
+    )
+    channel.source_mode = "multicast"
+    channel.multicast_address = "239.3.1.129"
+    channel.multicast_port = 8008
+    await db_session.commit()
+    persisted = (
+        channel.source_mode,
+        channel.multicast_address,
+        channel.multicast_port,
+    )
+
+    runner = FakeRunner(json.dumps(ffprobe_h264_aac_payload))
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_source_probe,
+        lambda: SourceProbe(runner=runner),
+    )
+    try:
+        response = await probe_client.post(
+            f"/api/v1/admin/draft/channels/{channel.id}/probe"
+        )
+
+        await db_session.refresh(channel)
+        probe_command = runner.commands[0][0]
+        assert response.status_code == 200
+        assert probe_command[-1] == (
+            "udp://@239.3.1.129:8008?"
+            "reuse=1&fifo_size=5000000&overrun_nonfatal=1&timeout=5000000"
+        )
+        assert "-rtsp_transport" not in probe_command
+        assert (
+            channel.source_mode,
+            channel.multicast_address,
+            channel.multicast_port,
+        ) == persisted
+    finally:
+        app.dependency_overrides.pop(get_source_probe, None)
+        (
+            channel.source_mode,
+            channel.multicast_address,
+            channel.multicast_port,
         ) = original
         await db_session.commit()
 
