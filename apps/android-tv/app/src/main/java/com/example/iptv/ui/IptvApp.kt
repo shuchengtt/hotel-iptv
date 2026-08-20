@@ -24,6 +24,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.example.iptv.SessionState
 import com.example.iptv.data.TerminalCredentials
+import com.example.iptv.data.WeatherState
 import com.example.iptv.domain.ConfigState
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.Flow
@@ -45,6 +46,7 @@ fun IptvApp(
     session: StateFlow<SessionState>,
     credentials: Flow<TerminalCredentials?>,
     configState: StateFlow<ConfigState>,
+    weatherState: StateFlow<WeatherState>,
     onConnect: (String) -> Unit,
     onRefresh: () -> Unit,
     onChangeServer: () -> Unit,
@@ -63,7 +65,7 @@ fun IptvApp(
                 currentConfig is ConfigState.Ready -> PublishedNavigation(
                     state = currentConfig as ConfigState.Ready,
                     credentials = currentCredentials,
-                    onRefresh = onRefresh,
+                    weatherState = weatherState,
                 )
                 currentConfig is ConfigState.Unavailable -> UnavailableScreen(
                     reason = (currentConfig as ConfigState.Unavailable).reason,
@@ -80,7 +82,7 @@ fun IptvApp(
 private fun PublishedNavigation(
     state: ConfigState.Ready,
     credentials: TerminalCredentials?,
-    onRefresh: () -> Unit,
+    weatherState: StateFlow<WeatherState>,
 ) {
     val nav = rememberNavController()
     Box(modifier = Modifier.fillMaxSize()) {
@@ -89,10 +91,9 @@ private fun PublishedNavigation(
                 WelcomeScreen(
                     config = state.config,
                     credentials = credentials,
+                    weatherState = weatherState,
                     onLive = { nav.navigate(Routes.LIVE) },
-                    onHotel = { nav.navigate(Routes.HOTEL) },
                     onAnnouncements = { nav.navigate(Routes.ANNOUNCEMENTS) },
-                    onRefresh = onRefresh,
                 )
             }
             composable(Routes.LIVE) { LiveTvScreen(state.config.channels, nav::popBackStack) }

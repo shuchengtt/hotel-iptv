@@ -24,6 +24,16 @@ data class HeartbeatRequest(
     @SerialName("configuration_version") val configurationVersion: Long? = null,
 )
 
+@Serializable
+data class WeatherResponse(
+    val available: Boolean,
+    val city: String? = null,
+    @SerialName("weatherText") val condition: String? = null,
+    val temperatureC: Double? = null,
+    val observedAt: String? = null,
+    val stale: Boolean = false,
+)
+
 data class TerminalCredentials(
     val deviceId: String,
     val token: String,

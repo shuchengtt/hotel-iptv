@@ -4,6 +4,7 @@ import android.app.Application
 import com.example.iptv.data.ConfigDatabase
 import com.example.iptv.data.ConfigSocket
 import com.example.iptv.data.DefaultConfigRepository
+import com.example.iptv.data.DefaultWeatherRepository
 import com.example.iptv.data.HttpTerminalApi
 import com.example.iptv.data.RegistrationCoordinator
 import com.example.iptv.data.RoomConfigCache
@@ -16,6 +17,8 @@ class IptvApplication : Application() {
     lateinit var registration: RegistrationCoordinator
         private set
     lateinit var repository: DefaultConfigRepository
+        private set
+    lateinit var weatherRepository: DefaultWeatherRepository
         private set
 
     override fun onCreate() {
@@ -32,5 +35,6 @@ class IptvApplication : Application() {
             androidVersion = android.os.Build.VERSION.RELEASE,
             appVersion = BuildConfig.VERSION_NAME,
         )
+        weatherRepository = DefaultWeatherRepository(settings, api)
     }
 }

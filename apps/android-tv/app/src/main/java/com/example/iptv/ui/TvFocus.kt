@@ -12,12 +12,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 
-fun Modifier.tvFocusBorder(): Modifier = composed {
+val TvFocusColor = Color(0xFFFFB000)
+
+fun Modifier.tvFocusBorder(focusedColor: Color = TvFocusColor): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     onFocusChanged { focused = it.isFocused }
         .border(
             width = if (focused) 3.dp else 1.dp,
-            color = if (focused) Color.White else Color.Transparent,
+            color = if (focused) focusedColor else Color.Transparent,
             shape = RoundedCornerShape(4.dp),
         )
 }
