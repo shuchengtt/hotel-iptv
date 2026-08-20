@@ -39,6 +39,9 @@ const channels = Array.from({ length: 8 }, (_, index) => ({
   sourceUsername: index === 0 ? 'viewer' : null,
   sourcePassword: index === 0 ? '********' : null,
   sourceHeaders: {},
+  sourceMode: 'unicast' as const,
+  multicastAddress: '',
+  multicastPort: null,
   mediaPath: `/live/draft-cctv-${index + 1}`,
 }))
 
@@ -120,6 +123,66 @@ describe('ChannelsView', () => {
     expect(api.updateChannel).toHaveBeenCalledWith('channel-1', { name: 'CCTV-1 综合' })
     expect(api.updateChannel.mock.calls[0]?.[1]).not.toHaveProperty('sourceUrl')
     expect(api.updateChannel.mock.calls[0]?.[1]).not.toHaveProperty('sourcePassword')
+  })
+
+  it('shows the selected multicast source fields and list protocol', async () => {
+    api.listChannels.mockResolvedValue([
+      {
+        ...structuredClone(channels[0]!),
+        sourceMode: 'multicast',
+        multicastAddress: '239.3.1.129',
+        multicastPort: 8008,
+      },
+      ...structuredClone(channels.slice(1)),
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('组播 · UDP')
+    await wrapper.get('[data-testid="edit-channel-1"]').trigger('click')
+    await flushPromises()
+
+    expect(document.querySelector('[data-testid="source-mode-multicast"]')?.getAttribute('aria-pressed')).toBe('true')
+    expect(document.querySelector('[data-testid="multicast-address"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="multicast-port"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="channel-source-url"]')).toBeNull()
+  })
+
+  it('validates multicast address and port before saving the selected mode', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="edit-channel-1"]').trigger('click')
+    await flushPromises()
+
+    ;(document.querySelector('[data-testid="source-mode-multicast"]') as HTMLButtonElement).click()
+    await flushPromises()
+    const address = document.querySelector('[data-testid="multicast-address"]') as HTMLInputElement
+    address.value = '192.168.1.10'
+    address.dispatchEvent(new Event('input', { bubbles: true }))
+    ;(document.querySelector('[data-testid="save-channel"]') as HTMLButtonElement).click()
+    await flushPromises()
+
+    expect(document.body.textContent).toContain('请输入有效的 IPv4 组播地址')
+    expect(api.updateChannel).not.toHaveBeenCalled()
+
+    address.value = '239.3.1.129'
+    address.dispatchEvent(new Event('input', { bubbles: true }))
+    ;(document.querySelector('[data-testid="save-channel"]') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('请输入 1 至 65535 的组播端口')
+    expect(api.updateChannel).not.toHaveBeenCalled()
+
+    const port = document.querySelector('[data-testid="multicast-port"] input') as HTMLInputElement
+    port.value = '8008'
+    port.dispatchEvent(new Event('input', { bubbles: true }))
+    ;(document.querySelector('[data-testid="save-channel"]') as HTMLButtonElement).click()
+    await flushPromises()
+
+    expect(api.updateChannel).toHaveBeenCalledWith('channel-1', {
+      sourceMode: 'multicast',
+      multicastAddress: '239.3.1.129',
+      multicastPort: 8008,
+    })
   })
 
   it('probes a channel and redacts source credentials in errors', async () => {

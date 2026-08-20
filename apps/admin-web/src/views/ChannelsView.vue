@@ -81,10 +81,33 @@ function validate(): string {
   if (draftStore.channels.some((item) => item.id !== form.id && item.number === form.number)) {
     return '频道号不能重复'
   }
-  if (form.sourceUrl && !sourceMatches(form.sourceType, form.sourceUrl)) {
+  if (form.sourceMode === 'multicast') {
+    if (!isMulticastAddress(form.multicastAddress)) {
+      return '请输入有效的 IPv4 组播地址'
+    }
+    if (
+      form.multicastPort === null
+      || !Number.isInteger(form.multicastPort)
+      || form.multicastPort < 1
+      || form.multicastPort > 65535
+    ) {
+      return '请输入 1 至 65535 的组播端口'
+    }
+  } else if (form.sourceUrl && !sourceMatches(form.sourceType, form.sourceUrl)) {
     return '信号源地址与所选类型不匹配'
   }
   return ''
+}
+
+function isMulticastAddress(value: string): boolean {
+  const octets = value.trim().split('.')
+  if (octets.length !== 4 || octets.some((octet) => !/^\d{1,3}$/.test(octet))) {
+    return false
+  }
+  const numbers = octets.map(Number)
+  return numbers[0]! >= 224
+    && numbers[0]! <= 239
+    && numbers.every((octet) => octet >= 0 && octet <= 255)
 }
 
 function sourceMatches(type: SourceType, value: string): boolean {
@@ -98,7 +121,8 @@ function changedPatch(original: ChannelDraft, current: ChannelDraft): ChannelPat
   const patch: ChannelPatch = {}
   const fields: (keyof ChannelPatch)[] = [
     'number', 'name', 'slug', 'logoAssetId', 'sortOrder', 'enabled', 'sourceType',
-    'sourceUrl', 'sourceUsername', 'sourcePassword', 'sourceHeaders',
+    'sourceUrl', 'sourceUsername', 'sourcePassword', 'sourceHeaders', 'sourceMode',
+    'multicastAddress', 'multicastPort',
   ]
   for (const field of fields) {
     if (JSON.stringify(original[field]) !== JSON.stringify(current[field])) {
@@ -213,7 +237,7 @@ onMounted(async () => {
     <section class="data-panel" v-loading="draftStore.loading">
       <div class="channel-table" role="table" aria-label="频道列表">
         <div class="channel-table-head" role="row">
-          <span>排序</span><span>频道号</span><span>频道</span><span>源类型</span>
+          <span>排序</span><span>频道号</span><span>频道</span><span>接入方式 / 协议</span>
           <span>状态</span><span>观看会话</span><span>启用</span><span>操作</span>
         </div>
         <div
@@ -246,7 +270,9 @@ onMounted(async () => {
             <img v-if="logoUrl(channel)" :src="logoUrl(channel)!" :alt="`${channel.name} 台标`" />
             <span>{{ channel.name }}<small>{{ channel.mediaPath }}</small></span>
           </span>
-          <span>{{ channel.sourceType === 'http_stream' ? 'HTTP' : channel.sourceType.toUpperCase() }}</span>
+          <span class="source-mode-label">
+            {{ channel.sourceMode === 'multicast' ? '组播 · UDP' : `单播 · ${channel.sourceType === 'http_stream' ? 'HTTP' : channel.sourceType.toUpperCase()}` }}
+          </span>
           <StreamStateBadge :state="runtime(channel.id)?.state ?? 'disabled'" :ready="runtime(channel.id)?.pathReady" />
           <span>{{ runtime(channel.id)?.readers ?? 0 }}</span>
           <button
@@ -297,12 +323,32 @@ onMounted(async () => {
           <label class="field-row"><span>频道号</span><el-input-number v-model="form.number" :min="1" :max="999" controls-position="right" data-testid="channel-number" /></label>
           <label class="field-row"><span>频道名称</span><el-input v-model="form.name" maxlength="255" data-testid="channel-name" /></label>
           <label class="field-row"><span>频道标识</span><el-input v-model="form.slug" maxlength="128" /></label>
-          <label class="field-row"><span>信号源类型</span>
+          <div class="field-row"><span>接入方式</span>
+            <div class="source-mode-switch" role="group" aria-label="频道接入方式">
+              <button
+                type="button"
+                :class="{ active: form.sourceMode === 'unicast' }"
+                :aria-pressed="form.sourceMode === 'unicast'"
+                data-testid="source-mode-unicast"
+                @click="form.sourceMode = 'unicast'"
+              >单播</button>
+              <button
+                type="button"
+                :class="{ active: form.sourceMode === 'multicast' }"
+                :aria-pressed="form.sourceMode === 'multicast'"
+                data-testid="source-mode-multicast"
+                @click="form.sourceMode = 'multicast'"
+              >组播</button>
+            </div>
+          </div>
+          <label v-if="form.sourceMode === 'unicast'" class="field-row"><span>信号源类型</span>
             <el-select v-model="form.sourceType"><el-option label="RTSP" value="rtsp" /><el-option label="HLS" value="hls" /><el-option label="HTTP 连续流" value="http_stream" /></el-select>
           </label>
-          <label class="field-row field-wide"><span>信号源地址</span><el-input v-model="form.sourceUrl" data-testid="channel-source-url" placeholder="输入完整的新地址可替换现有信号源" /></label>
-          <label class="field-row"><span>源用户名</span><el-input v-model="form.sourceUsername" /></label>
-          <label class="field-row"><span>源密码</span><el-input v-model="form.sourcePassword" type="password" show-password /></label>
+          <label v-if="form.sourceMode === 'unicast'" class="field-row field-wide"><span>信号源地址</span><el-input v-model="form.sourceUrl" data-testid="channel-source-url" placeholder="输入完整的新地址可替换现有信号源" /></label>
+          <label v-if="form.sourceMode === 'unicast'" class="field-row"><span>源用户名</span><el-input v-model="form.sourceUsername" /></label>
+          <label v-if="form.sourceMode === 'unicast'" class="field-row"><span>源密码</span><el-input v-model="form.sourcePassword" type="password" show-password /></label>
+          <label v-if="form.sourceMode === 'multicast'" class="field-row field-wide"><span>IPv4 组播地址</span><el-input v-model="form.multicastAddress" data-testid="multicast-address" placeholder="例如 239.3.1.129" /></label>
+          <label v-if="form.sourceMode === 'multicast'" class="field-row"><span>组播端口</span><el-input-number v-model="form.multicastPort" :min="1" :max="65535" controls-position="right" data-testid="multicast-port" /></label>
         </div>
 
         <div class="channel-logo-editor">
