@@ -394,7 +394,7 @@ sealed interface WeatherState {
 }
 ```
 
-Keep a prior `Ready` value on unavailable response or exception and set `stale=true`. `stop()` cancels the one refresh job.
+Keep a prior `Ready` value only when an unavailable response or exception belongs to the same `WeatherSource`, and set `stale=true`. A server/source change must not reuse that value. `stop()` cancels the one refresh job, while `reset()` synchronously clears the source-bound state back to `Loading`.
 
 - [ ] **Step 5: Run tests and commit**
 
@@ -433,7 +433,7 @@ Expected: unresolved `weatherRepository` and `weatherState` errors.
 
 - [ ] **Step 3: Initialize and manage the Repository**
 
-Create `weatherRepository = DefaultWeatherRepository(settings, api)` beside the existing config repository. After successful registration, start both repositories with `viewModelScope`. In `changeServer` and `onCleared`, stop both repositories.
+Create `weatherRepository = DefaultWeatherRepository(settings, api)` beside the existing config repository. After successful registration, start both repositories with `viewModelScope`. In `changeServer`, synchronously call `weatherRepository.stop()` and then `weatherRepository.reset()` before clearing the saved server; in `onCleared`, stop both repositories.
 
 ```kotlin
 iptvApplication.repository.start(viewModelScope)

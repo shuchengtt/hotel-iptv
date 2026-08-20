@@ -77,6 +77,29 @@ class BlockingWeatherProvider:
 
 
 @dataclass
+class CancellationResistantBlockingWeatherProvider:
+    geocode_calls: int = 0
+    current_calls: int = 0
+    geocode_started: asyncio.Event = field(default_factory=asyncio.Event)
+    release_geocode: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def geocode(self, query: str) -> GeoLocation:
+        self.geocode_calls += 1
+        self.geocode_started.set()
+        await asyncio.shield(self.release_geocode.wait())
+        return GeoLocation("南阳", 32.9908, 112.5283)
+
+    async def current(self, location: GeoLocation) -> WeatherSnapshot:
+        self.current_calls += 1
+        return WeatherSnapshot(
+            city=location.city,
+            condition="晴",
+            temperature_c=26.5,
+            observed_at="2026-08-14T00:00:00+00:00",
+        )
+
+
+@dataclass
 class DelayedWeatherProvider:
     clock: MutableClock
     geocode_delay: timedelta = timedelta(hours=1)
@@ -223,7 +246,40 @@ async def test_service_single_flights_concurrent_requests_for_same_address() -> 
     assert results == [expected] * 12
     assert provider.geocode_calls == 1
     assert provider.current_calls == 1
-    assert service._query_locks == {}
+    assert service._refresh_tasks == {}
+
+
+async def test_service_single_flight_survives_holder_cancellation() -> None:
+    provider = CancellationResistantBlockingWeatherProvider()
+    service = WeatherService(provider)
+
+    holder = asyncio.create_task(service.current("河南省南阳市卧龙区"))
+    await provider.geocode_started.wait()
+    waiter = asyncio.create_task(service.current("河南省南阳市卧龙区"))
+    await asyncio.sleep(0)
+
+    holder.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await holder
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    calls_before_release = provider.geocode_calls
+    assert len(service._refresh_tasks) == 1
+    assert not next(iter(service._refresh_tasks.values())).done()
+    provider.release_geocode.set()
+    result = await waiter
+
+    assert result == WeatherSnapshot(
+        city="南阳",
+        condition="晴",
+        temperature_c=26.5,
+        observed_at="2026-08-14T00:00:00+00:00",
+    )
+    assert calls_before_release == 1
+    assert provider.geocode_calls == 1
+    assert provider.current_calls == 1
+    assert service._refresh_tasks == {}
 
 
 async def test_service_single_flights_failure_burst_during_cooldown() -> None:

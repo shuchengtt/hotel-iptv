@@ -2,8 +2,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -165,12 +164,6 @@ class _CachedWeather:
     fetched_at: datetime
 
 
-@dataclass
-class _QueryLock:
-    lock: asyncio.Lock
-    users: int = 0
-
-
 class WeatherService:
     def __init__(
         self,
@@ -182,7 +175,9 @@ class WeatherService:
         self._locations: dict[str, _CachedLocation] = {}
         self._weather: dict[str, _CachedWeather] = {}
         self._failure_until: dict[str, datetime] = {}
-        self._query_locks: dict[str, _QueryLock] = {}
+        self._refresh_tasks: dict[
+            str, asyncio.Task[WeatherSnapshot | None]
+        ] = {}
 
     async def current(self, address: str) -> WeatherSnapshot | None:
         query = city_search_term(address)
@@ -196,15 +191,15 @@ class WeatherService:
         if self._failure_in_cooldown(query, now):
             return self._stale_snapshot(query)
 
-        async with self._single_flight(query):
-            now = self._now()
-            cached_snapshot = self._fresh_snapshot(query, now)
-            if cached_snapshot is not None:
-                return cached_snapshot
-            if self._failure_in_cooldown(query, now):
-                return self._stale_snapshot(query)
+        refresh_task = self._refresh_tasks.get(query)
+        if refresh_task is None:
+            refresh_task = asyncio.create_task(self._refresh(query, now))
+            self._refresh_tasks[query] = refresh_task
+            refresh_task.add_done_callback(
+                lambda completed, query=query: self._finish_refresh(query, completed)
+            )
 
-            return await self._refresh(query, now)
+        return await asyncio.shield(refresh_task)
 
     async def _refresh(self, query: str, now: datetime) -> WeatherSnapshot | None:
         cached_location = self._locations.get(query)
@@ -281,17 +276,12 @@ class WeatherService:
         }
         self._failure_until[query] = now + _FAILURE_COOLDOWN
 
-    @asynccontextmanager
-    async def _single_flight(self, query: str) -> AsyncIterator[None]:
-        entry = self._query_locks.get(query)
-        if entry is None:
-            entry = _QueryLock(asyncio.Lock())
-            self._query_locks[query] = entry
-        entry.users += 1
-        try:
-            async with entry.lock:
-                yield
-        finally:
-            entry.users -= 1
-            if entry.users == 0 and self._query_locks.get(query) is entry:
-                self._query_locks.pop(query, None)
+    def _finish_refresh(
+        self,
+        query: str,
+        completed: asyncio.Task[WeatherSnapshot | None],
+    ) -> None:
+        if self._refresh_tasks.get(query) is completed:
+            self._refresh_tasks.pop(query, None)
+        if not completed.cancelled():
+            completed.exception()
