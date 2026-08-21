@@ -230,7 +230,7 @@ public final class LegacyRepository {
         try {
             fetchAndApply(serverUrl, credentials);
         } catch (TerminalApiException error) {
-            if ("AUTH-01".equals(error.getCode())) {
+            if ("TERM-01".equals(error.getCode())) {
                 try {
                     TerminalCredentials replacement = api.register(
                             serverUrl,

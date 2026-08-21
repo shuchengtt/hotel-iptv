@@ -196,6 +196,9 @@ public final class OkHttpTerminalApi implements TerminalApi {
         if (response.code() == 401 || response.code() == 403) {
             throw new TerminalApiException("AUTH-01", action + "，终端凭据已失效");
         }
+        if (response.code() == 404) {
+            throw new TerminalApiException("TERM-01", action + "，终端注册记录不存在");
+        }
         if (response.code() >= 500) {
             throw new TerminalApiException("NET-01", action + "，服务器暂时不可用");
         }

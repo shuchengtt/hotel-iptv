@@ -135,10 +135,10 @@ public class LegacyRepositoryTest {
     }
 
     @Test
-    public void expiredCredentialsAreReRegisteredBeforeConfigRetry() throws Exception {
+    public void missingServerTerminalIsReRegisteredBeforeConfigRetry() throws Exception {
         prepareRegisteredTerminal();
         cache.replace(validConfigJson(1651L));
-        api.configFailure = new TerminalApiException("AUTH-01", "expired");
+        api.configFailure = new TerminalApiException("TERM-01", "missing");
         api.failConfigOnce = true;
         api.registration = new TerminalCredentials("device-2", "token-2");
         api.configResponse = ConfigResponse.updated(
@@ -150,6 +150,20 @@ public class LegacyRepositoryTest {
         assertEquals("token-2", settings.credentials.getToken());
         assertEquals(1652L, session.snapshot().getConfig().getVersion());
         assertFalse(session.snapshot().isStale());
+    }
+
+    @Test
+    public void invalidTokenDoesNotAttemptUnauthenticatedRotation() throws Exception {
+        prepareRegisteredTerminal();
+        cache.replace(validConfigJson(1651L));
+        api.configFailure = new TerminalApiException("AUTH-01", "invalid token");
+        api.registration = new TerminalCredentials("device-2", "token-2");
+
+        repository.loadCachedThenRefresh();
+
+        assertEquals("device-1", settings.credentials.getDeviceId());
+        assertEquals(0, api.registrationCalls);
+        assertTrue(session.snapshot().isStale());
     }
 
     private void prepareRegisteredTerminal() {
@@ -213,10 +227,12 @@ public class LegacyRepositoryTest {
         private String diagnosticServerUrl;
         private TerminalCredentials diagnosticCredentials;
         private PlaybackDiagnostic diagnostic;
+        private int registrationCalls;
 
         @Override
         public TerminalCredentials register(String serverUrl, String installationId,
                                             String appVersion) throws TerminalApiException {
+            registrationCalls++;
             if (registration == null) {
                 throw new TerminalApiException("REG-01", "missing fake registration");
             }

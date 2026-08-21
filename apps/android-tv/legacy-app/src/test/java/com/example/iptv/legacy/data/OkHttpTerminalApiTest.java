@@ -167,6 +167,13 @@ public class OkHttpTerminalApiTest {
             }
         });
 
+        server.enqueue(new MockResponse().setResponseCode(404));
+        assertErrorCode("TERM-01", new ApiCall() {
+            @Override public void run() throws Exception {
+                api.fetchConfig(rootUrl(), credentials, null);
+            }
+        });
+
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{\"available\":true}"));
         assertErrorCode("CFG-01", new ApiCall() {
             @Override public void run() throws Exception {

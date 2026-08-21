@@ -519,6 +519,22 @@ async def test_terminal_token_is_bound_to_device(
 
 
 @pytest.mark.asyncio
+async def test_unknown_terminal_can_be_distinguished_for_re_registration(
+    terminal_api: AsyncClient,
+) -> None:
+    response = await terminal_api.get(
+        "/api/v1/terminal/config",
+        headers={
+            "Authorization": "Bearer stale-token",
+            "X-Device-Id": str(uuid4()),
+        },
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "terminal_not_registered"
+
+
+@pytest.mark.asyncio
 async def test_no_current_configuration_returns_retryable_status(
     terminal_api: AsyncClient, db_session: AsyncSession
 ) -> None:

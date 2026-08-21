@@ -190,6 +190,14 @@ async def require_terminal(
         device_id = UUID(x_device_id)
     except ValueError:
         raise unauthorized from None
+    if await db.get(Terminal, device_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "terminal_not_registered",
+                "message": "终端注册记录不存在，请重新注册",
+            },
+        )
     terminal = await authenticate_terminal(db, device_id=device_id, token=token)
     if terminal is None:
         raise unauthorized
