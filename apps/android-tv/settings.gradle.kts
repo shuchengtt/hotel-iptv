@@ -16,4 +16,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "HotelIptvTv"
 include(":app")
+include(":legacy-app")
 
