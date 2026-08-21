@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#101418"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="48dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/setup_title"
+        android:textColor="#FFFFFFFF"
+        android:textSize="34sp"
+        android:textStyle="bold" />
+
+    <EditText
+        android:id="@+id/setup_server"
+        android:layout_width="600dp"
+        android:layout_height="64dp"
+        android:layout_marginTop="34dp"
+        android:background="@drawable/input_background"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:hint="@string/server_address_hint"
+        android:imeOptions="actionDone"
+        android:inputType="textUri"
+        android:maxLines="1"
+        android:paddingLeft="18dp"
+        android:paddingRight="18dp"
+        android:singleLine="true"
+        android:textColor="#FFFFFFFF"
+        android:textColorHint="#99FFFFFF"
+        android:textSize="20sp" />
+
+    <Button
+        android:id="@+id/setup_connect"
+        android:layout_width="260dp"
+        android:layout_height="68dp"
+        android:layout_marginTop="26dp"
+        android:background="@drawable/tv_button"
+        android:focusable="true"
+        android:text="@string/connect_server"
+        android:textColor="#FFFFFFFF"
+        android:textSize="21sp" />
+
+    <ProgressBar
+        android:id="@+id/setup_progress"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginTop="18dp"
+        android:indeterminate="true"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/setup_error"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:gravity="center"
+        android:textColor="#FFFFCC80"
+        android:textSize="18sp"
+        android:visibility="gone" />
+</LinearLayout>

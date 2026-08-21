@@ -2,4 +2,9 @@
 <resources>
     <string name="app_name">酒店 IPTV 兼容版</string>
     <string name="starting_message">正在启动酒店 IPTV</string>
+    <string name="setup_title">服务器设置</string>
+    <string name="server_address_hint">http://192.168.81.140:8080</string>
+    <string name="connect_server">连接服务器</string>
+    <string name="change_server">更换服务器</string>
+    <string name="loading_home">正在加载酒店首页</string>
 </resources>

@@ -16,13 +16,14 @@ import com.example.iptv.legacy.session.LegacySession;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 
 public final class LegacyIptvApplication extends Application {
+    private AndroidSettingsStore settings;
     private LegacySession session;
     private LegacyRepository repository;
 
     @Override
     public void onCreate() {
         super.onCreate();
-        AndroidSettingsStore settings = new AndroidSettingsStore(this);
+        settings = new AndroidSettingsStore(this);
         AtomicConfigStore cache = new AtomicConfigStore(getFilesDir());
         ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(2);
         session = new LegacySession();
@@ -46,6 +47,10 @@ public final class LegacyIptvApplication extends Application {
 
     public LegacyRepository getRepository() {
         return repository;
+    }
+
+    public AndroidSettingsStore getSettings() {
+        return settings;
     }
 
     private String installedVersionName() {
