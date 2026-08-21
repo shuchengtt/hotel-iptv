@@ -40,7 +40,6 @@ async def terminal_api(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
     await db_session.execute(delete(AuditLog))
     await db_session.execute(delete(Terminal))
     await db_session.commit()
-
     async def override_db() -> AsyncIterator[AsyncSession]:
         yield db_session
 
@@ -54,6 +53,40 @@ async def terminal_api(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
     await db_session.execute(delete(AuditLog))
     await db_session.execute(delete(Terminal))
     await db_session.commit()
+
+
+def playback_diagnostic_payload() -> dict[str, object]:
+    return {
+        "session_id": str(uuid4()),
+        "event": "sample",
+        "captured_at": "2026-08-21T08:15:30Z",
+        "channel": {"id": str(uuid4()), "number": 1, "name": "CCTV-1"},
+        "device": {
+            "manufacturer": "Example",
+            "model": "Legacy Box",
+            "hardware": "legacy-hw",
+            "board": "legacy-board",
+            "cpu_abi": "armeabi-v7a",
+            "api_level": 19,
+        },
+        "video": {
+            "decoder_name": None,
+            "decoder_kind": "unknown",
+            "codec": None,
+            "width": None,
+            "height": None,
+            "frame_rate": None,
+        },
+        "metrics": {
+            "startup_ms": None,
+            "rebuffer_count": 0,
+            "rebuffer_ms": 0,
+            "dropped_frames": 0,
+            "audio_underruns": 0,
+            "received_bytes": 0,
+            "buffered_duration_ms": 0,
+        },
+    }
 
 
 @pytest.mark.asyncio
@@ -653,6 +686,58 @@ async def test_playback_diagnostic_rejects_invalid_or_unauthorized_payload(
 
     assert unauthorized.status_code == 401
     assert invalid.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_playback_diagnostic_rate_limits_each_terminal(
+    terminal_api: AsyncClient,
+) -> None:
+    headers = await terminal_headers(terminal_api, "rate-limited-diagnostic-install")
+
+    responses = [
+        await terminal_api.post(
+            "/api/v1/terminal/playback-diagnostics",
+            headers=headers,
+            json=playback_diagnostic_payload(),
+        )
+        for _ in range(31)
+    ]
+
+    assert all(response.status_code == 202 for response in responses[:30])
+    assert responses[30].status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_playback_diagnostic_removes_only_expired_diagnostic_logs(
+    terminal_api: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    headers = await terminal_headers(terminal_api, "diagnostic-retention-install")
+    terminal_id = UUID(headers["X-Device-Id"])
+    expired_diagnostic = AuditLog(
+        terminal_id=terminal_id,
+        action="terminal.playback_diagnostic",
+        details={},
+        created_at=datetime.now(UTC) - timedelta(days=8),
+    )
+    expired_other = AuditLog(
+        terminal_id=terminal_id,
+        action="terminal.heartbeat",
+        details={},
+        created_at=datetime.now(UTC) - timedelta(days=8),
+    )
+    db_session.add_all([expired_diagnostic, expired_other])
+    await db_session.commit()
+
+    response = await terminal_api.post(
+        "/api/v1/terminal/playback-diagnostics",
+        headers=headers,
+        json=playback_diagnostic_payload(),
+    )
+
+    assert response.status_code == 202
+    assert await db_session.get(AuditLog, expired_diagnostic.id) is None
+    assert await db_session.get(AuditLog, expired_other.id) is not None
 
 
 @pytest.mark.asyncio

@@ -27,6 +27,7 @@ public final class LegacyRepository {
     private final ConfigJsonParser parser;
     private final LegacySession session;
     private final Executor executor;
+    private final Executor diagnosticExecutor;
     private final ScheduledExecutorService scheduler;
     private final ConfigPushClient pushClient;
     private final String appVersion;
@@ -39,11 +40,13 @@ public final class LegacyRepository {
 
     public LegacyRepository(SettingsStore settings, ConfigStore cache, TerminalApi api,
                             ConfigJsonParser parser, LegacySession session, Executor executor) {
-        this(settings, cache, api, parser, session, executor, null, null, "legacy", "4.4.2");
+        this(settings, cache, api, parser, session, executor, executor,
+                null, null, "legacy", "4.4.2");
     }
 
     public LegacyRepository(SettingsStore settings, ConfigStore cache, TerminalApi api,
                             ConfigJsonParser parser, LegacySession session, Executor executor,
+                            Executor diagnosticExecutor,
                             ScheduledExecutorService scheduler, ConfigPushClient pushClient,
                             String appVersion, String androidVersion) {
         this.settings = settings;
@@ -52,6 +55,7 @@ public final class LegacyRepository {
         this.parser = parser;
         this.session = session;
         this.executor = executor;
+        this.diagnosticExecutor = diagnosticExecutor;
         this.scheduler = scheduler;
         this.pushClient = pushClient;
         this.appVersion = appVersion;
@@ -171,7 +175,7 @@ public final class LegacyRepository {
     }
 
     public void reportPlaybackDiagnostic(final PlaybackDiagnostic diagnostic) {
-        executor.execute(new Runnable() {
+        diagnosticExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 String serverUrl = settings.getServerUrl();

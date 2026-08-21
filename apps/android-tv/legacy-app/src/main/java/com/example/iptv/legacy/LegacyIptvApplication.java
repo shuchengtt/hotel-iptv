@@ -12,6 +12,7 @@ import com.example.iptv.legacy.data.ConfigPushClient;
 import com.example.iptv.legacy.data.OkHttpTerminalApi;
 import com.example.iptv.legacy.session.LegacyRepository;
 import com.example.iptv.legacy.session.LegacySession;
+import com.example.iptv.legacy.session.DiagnosticExecutorFactory;
 
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 
@@ -34,6 +35,7 @@ public final class LegacyIptvApplication extends Application {
                 new ConfigJsonParser(),
                 session,
                 executor,
+                DiagnosticExecutorFactory.create(),
                 executor,
                 new ConfigPushClient(executor),
                 installedVersionName(),

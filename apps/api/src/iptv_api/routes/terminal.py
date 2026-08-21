@@ -1,6 +1,6 @@
 import json
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -19,13 +19,14 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from iptv_api.dependencies import get_db_session, session_factory
 from iptv_api.config import Settings
 from iptv_api.models import Asset, AuditLog, PublishedVersion, Terminal
 from iptv_api.services.assets import safe_asset_path
+from iptv_api.services.diagnostic_rate_limit import playback_diagnostic_limiter
 from iptv_api.services.terminal_config import (
     TerminalConfigurationUnavailable,
     authenticate_terminal,
@@ -348,6 +349,17 @@ async def playback_diagnostics(
     terminal: Annotated[Terminal, Depends(require_terminal)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, str]:
+    if not await playback_diagnostic_limiter.allow(terminal.id):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Playback diagnostic rate limit exceeded",
+        )
+    await db.execute(
+        delete(AuditLog).where(
+            AuditLog.action == "terminal.playback_diagnostic",
+            AuditLog.created_at < datetime.now(UTC) - timedelta(days=7),
+        )
+    )
     row = AuditLog(
         terminal_id=terminal.id,
         level=diagnostic_level(payload.event),

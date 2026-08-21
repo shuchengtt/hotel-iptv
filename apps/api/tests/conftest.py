@@ -1,10 +1,25 @@
 from collections.abc import AsyncIterator
 
+import pytest
 import pytest_asyncio
+from sqlalchemy.engine import make_url
 from sqlalchemy.pool import NullPool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from iptv_api.config import Settings
+
+
+def require_test_database(database_url: str) -> None:
+    database_name = (make_url(database_url).database or "").lower()
+    if "test" not in database_name:
+        raise pytest.UsageError(
+            "Refusing to run tests against a non-test database; "
+            "DATABASE_URL database name must contain 'test'."
+        )
+
+
+def pytest_sessionstart(session: object) -> None:
+    require_test_database(Settings().database_url)
 
 
 @pytest_asyncio.fixture
