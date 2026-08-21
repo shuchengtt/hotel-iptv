@@ -16,6 +16,7 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 
 public final class ConfigPushClient {
+    private static final long[] RECONNECT_DELAYS_SECONDS = {1L, 2L, 4L, 8L, 16L, 30L};
     public interface Listener {
         void onPublished(long version);
         void onConnectionChanged(boolean connected);
@@ -32,10 +33,15 @@ public final class ConfigPushClient {
     private Listener listener;
     private long generation;
     private boolean running;
+    private int reconnectAttempt;
 
     public ConfigPushClient() {
         this(new OkHttpClient(), new PushEventParser(),
                 Executors.newSingleThreadScheduledExecutor());
+    }
+
+    public ConfigPushClient(ScheduledExecutorService scheduler) {
+        this(new OkHttpClient(), new PushEventParser(), scheduler);
     }
 
     ConfigPushClient(OkHttpClient client, PushEventParser parser,
@@ -52,6 +58,7 @@ public final class ConfigPushClient {
         this.credentials = credentials;
         this.listener = listener;
         this.running = true;
+        this.reconnectAttempt = 0;
         this.generation++;
         connect(this.generation);
     }
@@ -96,6 +103,7 @@ public final class ConfigPushClient {
                     if (listener != null) {
                         listener.onConnectionChanged(true);
                     }
+                    reconnectAttempt = 0;
                     startPing(webSocket, expectedGeneration);
                 }
             }
@@ -112,12 +120,12 @@ public final class ConfigPushClient {
 
             @Override
             public void onClosed(WebSocket webSocket, int code, String reason) {
-                handleDisconnect(expectedGeneration);
+                handleDisconnect(webSocket, expectedGeneration);
             }
 
             @Override
             public void onFailure(WebSocket webSocket, Throwable error, Response response) {
-                handleDisconnect(expectedGeneration);
+                handleDisconnect(webSocket, expectedGeneration);
             }
         });
     }
@@ -139,8 +147,9 @@ public final class ConfigPushClient {
         }, 30L, 30L, TimeUnit.SECONDS);
     }
 
-    private synchronized void handleDisconnect(final long expectedGeneration) {
-        if (!isCurrent(expectedGeneration)) {
+    private synchronized void handleDisconnect(WebSocket disconnectedSocket,
+                                               final long expectedGeneration) {
+        if (!isCurrent(expectedGeneration) || socket != disconnectedSocket) {
             return;
         }
         cancel(pingTask);
@@ -150,6 +159,9 @@ public final class ConfigPushClient {
             listener.onConnectionChanged(false);
         }
         cancel(reconnectTask);
+        long delay = RECONNECT_DELAYS_SECONDS[Math.min(
+                reconnectAttempt, RECONNECT_DELAYS_SECONDS.length - 1)];
+        reconnectAttempt++;
         reconnectTask = scheduler.schedule(new Runnable() {
             @Override
             public void run() {
@@ -157,11 +169,32 @@ public final class ConfigPushClient {
                     try {
                         connect(expectedGeneration);
                     } catch (TerminalApiException ignored) {
-                        handleDisconnect(expectedGeneration);
+                        scheduleReconnectAfterSetupFailure(expectedGeneration);
                     }
                 }
             }
-        }, 5L, TimeUnit.SECONDS);
+        }, delay, TimeUnit.SECONDS);
+    }
+
+    private synchronized void scheduleReconnectAfterSetupFailure(final long expectedGeneration) {
+        if (!isCurrent(expectedGeneration)) {
+            return;
+        }
+        long delay = RECONNECT_DELAYS_SECONDS[Math.min(
+                reconnectAttempt, RECONNECT_DELAYS_SECONDS.length - 1)];
+        reconnectAttempt++;
+        reconnectTask = scheduler.schedule(new Runnable() {
+            @Override
+            public void run() {
+                synchronized (ConfigPushClient.this) {
+                    try {
+                        connect(expectedGeneration);
+                    } catch (TerminalApiException ignored) {
+                        scheduleReconnectAfterSetupFailure(expectedGeneration);
+                    }
+                }
+            }
+        }, delay, TimeUnit.SECONDS);
     }
 
     private boolean isCurrent(long expectedGeneration) {

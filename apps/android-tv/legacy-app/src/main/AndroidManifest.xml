@@ -9,6 +9,7 @@
     <uses-feature android:name="android.hardware.screen.landscape" android:required="true" />
 
     <application
+        android:name=".LegacyIptvApplication"
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
         android:icon="@drawable/app_icon"
