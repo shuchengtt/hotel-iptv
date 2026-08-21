@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <com.google.android.exoplayer2.ui.PlayerView
+        android:id="@+id/live_player"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:focusable="true"
+        android:keepScreenOn="true" />
+
+    <TextView
+        android:id="@+id/live_channel_osd"
+        android:layout_width="wrap_content"
+        android:layout_height="64dp"
+        android:layout_gravity="left|top"
+        android:layout_marginLeft="30dp"
+        android:layout_marginTop="26dp"
+        android:background="@drawable/home_panel"
+        android:gravity="center_vertical"
+        android:maxLines="1"
+        android:paddingLeft="22dp"
+        android:paddingRight="22dp"
+        android:textColor="#FFFFFFFF"
+        android:textSize="23sp" />
+
+    <TextView
+        android:id="@+id/live_status"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/home_panel"
+        android:gravity="center"
+        android:maxWidth="720dp"
+        android:padding="24dp"
+        android:text="@string/connecting_live"
+        android:textColor="#FFFFFFFF"
+        android:textSize="22sp" />
+
+    <TextView
+        android:id="@+id/live_numeric"
+        android:layout_width="120dp"
+        android:layout_height="72dp"
+        android:layout_gravity="center_horizontal|top"
+        android:layout_marginTop="26dp"
+        android:background="@drawable/home_panel"
+        android:gravity="center"
+        android:textColor="#FFFFFFFF"
+        android:textSize="34sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/live_channel_panel"
+        android:layout_width="380dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="right"
+        android:background="#E61C2126"
+        android:orientation="vertical"
+        android:padding="22dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/channel_list"
+            android:textColor="#FFFFFFFF"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="18dp"
+            android:layout_weight="1">
+
+            <LinearLayout
+                android:id="@+id/live_channel_container"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </ScrollView>
+    </LinearLayout>
+</FrameLayout>

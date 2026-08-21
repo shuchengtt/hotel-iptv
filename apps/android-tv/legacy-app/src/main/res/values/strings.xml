@@ -11,7 +11,12 @@
     <string name="movie_playback">电影播放</string>
     <string name="announcement_info">公告信息</string>
     <string name="feature_in_development">功能正在开发中</string>
-    <string name="loading_live_tv">正在加载电视节目</string>
+    <string name="connecting_live">正在连接直播</string>
+    <string name="no_live_channels">当前没有已发布频道</string>
+    <string name="channel_list">频道列表</string>
+    <string name="channel_osd_format">%1$d  %2$s</string>
+    <string name="channel_list_format">%1$02d  %2$s</string>
+    <string name="playback_error_format">%1$s %2$s</string>
     <string name="no_announcements">暂无公告</string>
     <string name="hotel_contact_format">联系电话：%1$s\n地址：%2$s</string>
     <string name="announcement_window_format">开始：%1$s\n结束：%2$s</string>
