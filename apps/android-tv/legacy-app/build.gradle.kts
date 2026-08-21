@@ -10,8 +10,8 @@ android {
         applicationId = "com.example.iptv.legacy"
         minSdk = 19
         targetSdk = 28
-        versionCode = 1
-        versionName = "1.0.0-legacy-demo"
+        versionCode = 2
+        versionName = "1.0.1-legacy-diagnostic"
     }
 
     signingConfigs.getByName("debug") {

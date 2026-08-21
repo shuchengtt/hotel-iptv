@@ -18,6 +18,8 @@ public final class CompatibilityContractTest {
 
         assertTrue(gradle.contains("minSdk = 19"));
         assertTrue(gradle.contains("targetSdk = 28"));
+        assertTrue(gradle.contains("versionCode = 2"));
+        assertTrue(gradle.contains("versionName = \"1.0.1-legacy-diagnostic\""));
         assertTrue(gradle.contains("enableV1Signing = true"));
         assertTrue(gradle.contains("enableV2Signing = true"));
         assertTrue(gradle.contains("disable += \"ExpiredTargetSdkVersion\""));
