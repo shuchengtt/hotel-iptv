@@ -22,6 +22,7 @@ from iptv_api.dependencies import get_db_session
 from iptv_api.main import app
 from iptv_api.models import (
     Asset,
+    AuditLog,
     CurrentPublishedVersion,
     DraftChannel,
     DraftHotel,
@@ -36,6 +37,7 @@ from iptv_api.routes.terminal import get_weather_service
 
 @pytest_asyncio.fixture
 async def terminal_api(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
+    await db_session.execute(delete(AuditLog))
     await db_session.execute(delete(Terminal))
     await db_session.commit()
 
@@ -49,6 +51,7 @@ async def terminal_api(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
         yield client
     app.dependency_overrides.pop(get_db_session, None)
     await db_session.rollback()
+    await db_session.execute(delete(AuditLog))
     await db_session.execute(delete(Terminal))
     await db_session.commit()
 
@@ -539,6 +542,117 @@ async def test_heartbeat_persists_terminal_runtime_fields(
     assert terminal.current_channel_id == channel.id
     assert terminal.configuration_version == version.version
     assert terminal.last_seen_at is not None and terminal.last_seen_at >= before
+
+
+@pytest.mark.asyncio
+async def test_playback_diagnostic_is_validated_and_persisted(
+    terminal_api: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    headers = await terminal_headers(terminal_api, "diagnostic-install")
+    session_id = uuid4()
+    channel_id = uuid4()
+
+    response = await terminal_api.post(
+        "/api/v1/terminal/playback-diagnostics",
+        headers=headers,
+        json={
+            "session_id": str(session_id),
+            "event": "dropped_frames",
+            "captured_at": "2026-08-21T08:15:30Z",
+            "channel": {
+                "id": str(channel_id),
+                "number": 3,
+                "name": "CCTV-3 综艺",
+            },
+            "device": {
+                "manufacturer": "Example",
+                "model": "Legacy Box",
+                "hardware": "legacy-hw",
+                "board": "legacy-board",
+                "cpu_abi": "armeabi-v7a",
+                "api_level": 19,
+            },
+            "video": {
+                "decoder_name": "OMX.vendor.h264.decoder",
+                "decoder_kind": "hardware",
+                "codec": "video/avc",
+                "width": 1920,
+                "height": 1080,
+                "frame_rate": 25.0,
+            },
+            "metrics": {
+                "startup_ms": 2450,
+                "rebuffer_count": 2,
+                "rebuffer_ms": 1700,
+                "dropped_frames": 48,
+                "audio_underruns": 1,
+                "received_bytes": 16777216,
+                "buffered_duration_ms": 950,
+            },
+        },
+    )
+
+    assert response.status_code == 202
+    log_id = UUID(response.json()["log_id"])
+    row = await db_session.get(AuditLog, log_id)
+    assert row is not None
+    assert row.terminal_id == UUID(headers["X-Device-Id"])
+    assert row.channel_id is None
+    assert row.action == "terminal.playback_diagnostic"
+    assert row.level == "warning"
+    assert row.details["session_id"] == str(session_id)
+    assert row.details["channel"]["id"] == str(channel_id)
+    assert row.details["video"]["decoder_name"] == "OMX.vendor.h264.decoder"
+    assert row.details["metrics"]["dropped_frames"] == 48
+
+
+@pytest.mark.asyncio
+async def test_playback_diagnostic_rejects_invalid_or_unauthorized_payload(
+    terminal_api: AsyncClient,
+) -> None:
+    payload = {
+        "session_id": str(uuid4()),
+        "event": "sample",
+        "captured_at": "2026-08-21T08:15:30Z",
+        "channel": {"id": str(uuid4()), "number": 1, "name": "CCTV-1"},
+        "device": {
+            "manufacturer": "Example",
+            "model": "Legacy Box",
+            "hardware": "legacy-hw",
+            "board": "legacy-board",
+            "cpu_abi": "armeabi-v7a",
+            "api_level": 19,
+        },
+        "video": {
+            "decoder_name": None,
+            "decoder_kind": "unknown",
+            "codec": None,
+            "width": None,
+            "height": None,
+            "frame_rate": None,
+        },
+        "metrics": {
+            "startup_ms": None,
+            "rebuffer_count": 0,
+            "rebuffer_ms": 0,
+            "dropped_frames": -1,
+            "audio_underruns": 0,
+            "received_bytes": 0,
+            "buffered_duration_ms": 0,
+        },
+    }
+
+    unauthorized = await terminal_api.post(
+        "/api/v1/terminal/playback-diagnostics", json=payload
+    )
+    headers = await terminal_headers(terminal_api, "invalid-diagnostic-install")
+    invalid = await terminal_api.post(
+        "/api/v1/terminal/playback-diagnostics", headers=headers, json=payload
+    )
+
+    assert unauthorized.status_code == 401
+    assert invalid.status_code == 422
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,7 @@
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import asyncio
@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from iptv_api.dependencies import get_db_session, session_factory
 from iptv_api.config import Settings
-from iptv_api.models import Asset, PublishedVersion, Terminal
+from iptv_api.models import Asset, AuditLog, PublishedVersion, Terminal
 from iptv_api.services.assets import safe_asset_path
 from iptv_api.services.terminal_config import (
     TerminalConfigurationUnavailable,
@@ -77,6 +77,79 @@ class HeartbeatRequest(BaseModel):
         if not value:
             raise ValueError("不能为空")
         return value
+
+
+class DiagnosticChannel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    number: int = Field(ge=1, le=999)
+    name: str = Field(min_length=1, max_length=255)
+
+
+class DiagnosticDevice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    manufacturer: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=128)
+    hardware: str = Field(min_length=1, max_length=128)
+    board: str = Field(min_length=1, max_length=128)
+    cpu_abi: str = Field(min_length=1, max_length=64)
+    api_level: int = Field(ge=19, le=100)
+
+
+class DiagnosticVideo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decoder_name: str | None = Field(default=None, max_length=255)
+    decoder_kind: Literal["hardware", "software", "unknown"]
+    codec: str | None = Field(default=None, max_length=128)
+    width: int | None = Field(default=None, ge=1, le=8192)
+    height: int | None = Field(default=None, ge=1, le=8192)
+    frame_rate: float | None = Field(default=None, ge=0, le=240)
+
+
+class DiagnosticMetrics(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    startup_ms: int | None = Field(default=None, ge=0)
+    rebuffer_count: int = Field(ge=0)
+    rebuffer_ms: int = Field(ge=0)
+    dropped_frames: int = Field(ge=0)
+    audio_underruns: int = Field(ge=0)
+    received_bytes: int = Field(ge=0)
+    buffered_duration_ms: int = Field(ge=0)
+
+
+class PlaybackDiagnosticRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: UUID
+    event: Literal[
+        "start",
+        "decoder_initialized",
+        "first_frame",
+        "sample",
+        "buffering_start",
+        "buffering_end",
+        "dropped_frames",
+        "audio_underrun",
+        "player_error",
+        "stop",
+    ]
+    captured_at: datetime
+    channel: DiagnosticChannel
+    device: DiagnosticDevice
+    video: DiagnosticVideo
+    metrics: DiagnosticMetrics
+
+
+def diagnostic_level(event: str) -> str:
+    if event == "player_error":
+        return "error"
+    if event in {"buffering_start", "dropped_frames", "audio_underrun"}:
+        return "warning"
+    return "info"
 
 
 def request_ip(request: Request) -> str | None:
@@ -267,6 +340,23 @@ async def heartbeat(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from None
     return {"status": "ok", "server_time": datetime.now(UTC).isoformat()}
+
+
+@router.post("/playback-diagnostics", status_code=status.HTTP_202_ACCEPTED)
+async def playback_diagnostics(
+    payload: PlaybackDiagnosticRequest,
+    terminal: Annotated[Terminal, Depends(require_terminal)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, str]:
+    row = AuditLog(
+        terminal_id=terminal.id,
+        level=diagnostic_level(payload.event),
+        action="terminal.playback_diagnostic",
+        details=payload.model_dump(mode="json"),
+    )
+    db.add(row)
+    await db.commit()
+    return {"status": "accepted", "log_id": str(row.id)}
 
 
 @router.get("/assets/{storage_key}", name="terminal_asset")
