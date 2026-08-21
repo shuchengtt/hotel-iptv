@@ -42,4 +42,5 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:3.12.13")
+    testImplementation("org.json:json:20240303")
 }
