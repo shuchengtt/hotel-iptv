@@ -133,7 +133,7 @@ public final class ConfigPushClient {
     private synchronized void startPing(final WebSocket webSocket,
                                         final long expectedGeneration) {
         cancel(pingTask);
-        pingTask = scheduler.scheduleAtFixedRate(new Runnable() {
+        pingTask = scheduler.scheduleWithFixedDelay(new Runnable() {
             @Override
             public void run() {
                 synchronized (ConfigPushClient.this) {

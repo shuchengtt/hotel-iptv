@@ -142,13 +142,13 @@ public final class LegacyRepository {
         } catch (TerminalApiException ignored) {
             // Periodic polling remains active when push setup fails.
         }
-        heartbeatTask = scheduler.scheduleAtFixedRate(new Runnable() {
+        heartbeatTask = scheduler.scheduleWithFixedDelay(new Runnable() {
             @Override public void run() { sendHeartbeat(); }
         }, 0L, 30L, TimeUnit.SECONDS);
-        weatherTask = scheduler.scheduleAtFixedRate(new Runnable() {
+        weatherTask = scheduler.scheduleWithFixedDelay(new Runnable() {
             @Override public void run() { refreshWeather(); }
         }, 0L, 10L, TimeUnit.MINUTES);
-        pollingTask = scheduler.scheduleAtFixedRate(new Runnable() {
+        pollingTask = scheduler.scheduleWithFixedDelay(new Runnable() {
             @Override public void run() { refresh(); }
         }, 60L, 60L, TimeUnit.SECONDS);
     }
