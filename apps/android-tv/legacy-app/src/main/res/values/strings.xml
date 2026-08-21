@@ -6,5 +6,13 @@
     <string name="server_address_hint">http://192.168.81.140:8080</string>
     <string name="connect_server">连接服务器</string>
     <string name="change_server">更换服务器</string>
-    <string name="loading_home">正在加载酒店首页</string>
+    <string name="hotel_intro">酒店介绍</string>
+    <string name="live_tv">电视节目</string>
+    <string name="movie_playback">电影播放</string>
+    <string name="announcement_info">公告信息</string>
+    <string name="feature_in_development">功能正在开发中</string>
+    <string name="loading_live_tv">正在加载电视节目</string>
+    <string name="no_announcements">暂无公告</string>
+    <string name="hotel_contact_format">联系电话：%1$s\n地址：%2$s</string>
+    <string name="announcement_window_format">开始：%1$s\n结束：%2$s</string>
 </resources>
