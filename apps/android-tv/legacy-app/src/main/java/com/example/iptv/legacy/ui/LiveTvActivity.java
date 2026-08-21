@@ -19,6 +19,9 @@ import com.example.iptv.legacy.model.PublishedConfig;
 import com.example.iptv.legacy.player.ChannelNavigator;
 import com.example.iptv.legacy.player.LegacyPlayerController;
 import com.example.iptv.legacy.player.NumericChannelEntry;
+import com.example.iptv.legacy.player.PlaybackDiagnostic;
+import com.example.iptv.legacy.player.PlaybackMetrics;
+import com.example.iptv.legacy.player.VideoProfile;
 import com.google.android.exoplayer2.ui.PlayerView;
 
 import java.util.ArrayList;
@@ -36,6 +39,7 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
     private TextView channelOsd;
     private TextView playbackStatus;
     private TextView numericOsd;
+    private TextView diagnostics;
     private View channelPanel;
     private LinearLayout channelContainer;
     private int currentIndex;
@@ -67,6 +71,7 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
         channelOsd = (TextView) findViewById(R.id.live_channel_osd);
         playbackStatus = (TextView) findViewById(R.id.live_status);
         numericOsd = (TextView) findViewById(R.id.live_numeric);
+        diagnostics = (TextView) findViewById(R.id.live_diagnostics);
         channelPanel = findViewById(R.id.live_channel_panel);
         channelContainer = (LinearLayout) findViewById(R.id.live_channel_container);
         PublishedConfig config = application.getSession().snapshot().getConfig();
@@ -125,6 +130,11 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
             switchTo(ChannelNavigator.next(currentIndex, channels.size()));
             return true;
         }
+        if (keyCode == KeyEvent.KEYCODE_INFO) {
+            diagnostics.setVisibility(
+                    diagnostics.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
             switchTo(ChannelNavigator.previous(currentIndex, channels.size()));
             return true;
@@ -165,6 +175,12 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
     @Override
     public void onFailure(String code, String detail) {
         showFailure(code, detail);
+    }
+
+    @Override
+    public void onDiagnostic(PlaybackDiagnostic diagnostic) {
+        application.getRepository().reportPlaybackDiagnostic(diagnostic);
+        diagnostics.setText(formatDiagnostic(diagnostic));
     }
 
     private void switchTo(int index) {
@@ -226,5 +242,33 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
             return keyCode - KeyEvent.KEYCODE_NUMPAD_0;
         }
         return -1;
+    }
+
+    private String formatDiagnostic(PlaybackDiagnostic diagnostic) {
+        VideoProfile video = diagnostic.getVideo();
+        PlaybackMetrics metrics = diagnostic.getMetrics();
+        String dimensions = video.getWidth() == null || video.getHeight() == null
+                ? "-" : video.getWidth() + "x" + video.getHeight();
+        String startup = metrics.getStartupMs() == null
+                ? "-" : metrics.getStartupMs() + " ms";
+        String decoderKind = "hardware".equals(video.getDecoderKind())
+                ? getString(R.string.diagnostic_hardware)
+                : "software".equals(video.getDecoderKind())
+                ? getString(R.string.diagnostic_software)
+                : getString(R.string.diagnostic_unknown);
+        return getString(
+                R.string.diagnostic_format,
+                video.getDecoderName() == null ? "-" : video.getDecoderName(),
+                decoderKind,
+                dimensions,
+                video.getFrameRate() == null ? "-" : String.valueOf(video.getFrameRate()),
+                startup,
+                metrics.getRebufferCount(),
+                metrics.getRebufferMs(),
+                metrics.getDroppedFrames(),
+                metrics.getAudioUnderruns(),
+                metrics.getReceivedBytes() / (1024L * 1024L),
+                metrics.getBufferedDurationMs(),
+                diagnostic.getEvent());
     }
 }

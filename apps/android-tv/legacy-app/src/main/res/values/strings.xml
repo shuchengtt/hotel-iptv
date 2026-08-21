@@ -20,4 +20,8 @@
     <string name="no_announcements">暂无公告</string>
     <string name="hotel_contact_format">联系电话：%1$s\n地址：%2$s</string>
     <string name="announcement_window_format">开始：%1$s\n结束：%2$s</string>
+    <string name="diagnostic_hardware">硬件</string>
+    <string name="diagnostic_software">软件</string>
+    <string name="diagnostic_unknown">未知</string>
+    <string name="diagnostic_format">解码器：%1$s（%2$s）\n视频：%3$s / %4$s fps\n首帧：%5$s\n重新缓冲：%6$d 次 / %7$d ms\n掉帧：%8$d\n音频欠载：%9$d\n接收：%10$d MiB\n当前缓冲：%11$d ms\n事件：%12$s</string>
 </resources>

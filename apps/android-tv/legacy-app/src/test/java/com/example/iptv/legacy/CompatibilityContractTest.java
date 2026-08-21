@@ -27,6 +27,25 @@ public final class CompatibilityContractTest {
         assertFalse(styles.contains("android:colorAccent"));
     }
 
+    @Test
+    public void playbackDiagnosticsAreWiredToPlayerAndInfoPanel() throws Exception {
+        String controller = read(
+                "src/main/java/com/example/iptv/legacy/player/LegacyPlayerController.java");
+        String activity = read(
+                "src/main/java/com/example/iptv/legacy/ui/LiveTvActivity.java");
+        String layout = read("src/main/res/layout/activity_live_tv.xml");
+
+        assertTrue(controller.contains("AnalyticsListener"));
+        assertTrue(controller.contains("onVideoDecoderInitialized"));
+        assertTrue(controller.contains("onDroppedVideoFrames"));
+        assertTrue(controller.contains("onAudioUnderrun"));
+        assertTrue(controller.contains("onRenderedFirstFrame"));
+        assertTrue(controller.contains("DIAGNOSTIC_SAMPLE_MILLIS"));
+        assertTrue(activity.contains("KEYCODE_INFO"));
+        assertTrue(activity.contains("reportPlaybackDiagnostic"));
+        assertTrue(layout.contains("@+id/live_diagnostics"));
+    }
+
     private static String read(String path) throws Exception {
         Path module = Paths.get(System.getProperty("legacy.module.dir"));
         return new String(Files.readAllBytes(module.resolve(path)), StandardCharsets.UTF_8);

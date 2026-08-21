@@ -52,6 +52,21 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <TextView
+        android:id="@+id/live_diagnostics"
+        android:layout_width="430dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="right|top"
+        android:layout_marginRight="24dp"
+        android:layout_marginTop="24dp"
+        android:background="@drawable/home_panel"
+        android:lineSpacingExtra="3dp"
+        android:maxLines="12"
+        android:padding="18dp"
+        android:textColor="#FFFFFFFF"
+        android:textSize="16sp"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/live_channel_panel"
         android:layout_width="380dp"

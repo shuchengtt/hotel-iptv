@@ -8,6 +8,8 @@ import com.example.iptv.legacy.data.TerminalApi;
 import com.example.iptv.legacy.data.TerminalApiException;
 import com.example.iptv.legacy.model.TerminalCredentials;
 import com.example.iptv.legacy.model.WeatherData;
+import com.example.iptv.legacy.player.PlaybackDiagnostic;
+import com.example.iptv.legacy.player.PlaybackMetrics;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -113,6 +115,25 @@ public class LegacyRepositoryTest {
         assertEquals(LegacySession.State.READY, session.snapshot().getState());
     }
 
+    @Test
+    public void playbackDiagnosticUsesSavedTerminalCredentials() {
+        prepareRegisteredTerminal();
+        PlaybackDiagnostic diagnostic = PlaybackDiagnostic.fixture(
+                "session-1",
+                "sample",
+                "2026-08-21T08:15:30Z",
+                "channel-1",
+                1,
+                "CCTV-1",
+                new PlaybackMetrics(1000L, 0, 0L, 0, 0, 1000L, 500L));
+
+        repository.reportPlaybackDiagnostic(diagnostic);
+
+        assertEquals(settings.serverUrl, api.diagnosticServerUrl);
+        assertEquals(settings.credentials, api.diagnosticCredentials);
+        assertEquals(diagnostic, api.diagnostic);
+    }
+
     private void prepareRegisteredTerminal() {
         settings.serverUrl = "http://192.168.81.140:8080";
         settings.credentials = new TerminalCredentials("device-1", "token-1");
@@ -170,6 +191,9 @@ public class LegacyRepositoryTest {
         private TerminalCredentials registration;
         private ConfigResponse configResponse = ConfigResponse.notModified();
         private TerminalApiException configFailure;
+        private String diagnosticServerUrl;
+        private TerminalCredentials diagnosticCredentials;
+        private PlaybackDiagnostic diagnostic;
 
         @Override
         public TerminalCredentials register(String serverUrl, String installationId,
@@ -198,6 +222,14 @@ public class LegacyRepositoryTest {
         @Override
         public WeatherData fetchWeather(String serverUrl, TerminalCredentials credentials) {
             return new WeatherData(false, null, null, null, null, false);
+        }
+
+        @Override
+        public void reportPlaybackDiagnostic(String serverUrl, TerminalCredentials credentials,
+                                             PlaybackDiagnostic diagnostic) {
+            diagnosticServerUrl = serverUrl;
+            diagnosticCredentials = credentials;
+            this.diagnostic = diagnostic;
         }
     }
 }

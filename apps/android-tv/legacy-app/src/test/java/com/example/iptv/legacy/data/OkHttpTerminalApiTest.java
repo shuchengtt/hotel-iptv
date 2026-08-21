@@ -2,6 +2,8 @@ package com.example.iptv.legacy.data;
 
 import com.example.iptv.legacy.model.TerminalCredentials;
 import com.example.iptv.legacy.model.WeatherData;
+import com.example.iptv.legacy.player.PlaybackDiagnostic;
+import com.example.iptv.legacy.player.PlaybackMetrics;
 
 import org.json.JSONObject;
 import org.junit.After;
@@ -98,6 +100,33 @@ public class OkHttpTerminalApiTest {
         assertEquals("4.4.2", body.getString("android_version"));
         assertTrue(body.isNull("current_channel_id"));
         assertEquals(1651L, body.getLong("configuration_version"));
+    }
+
+    @Test
+    public void playbackDiagnosticUsesAuthenticatedBackendContract() throws Exception {
+        server.enqueue(new MockResponse().setResponseCode(202).setBody(
+                "{\"status\":\"accepted\",\"log_id\":\"log-1\"}"));
+        PlaybackDiagnostic diagnostic = PlaybackDiagnostic.fixture(
+                "session-1",
+                "sample",
+                "2026-08-21T08:15:30Z",
+                "channel-1",
+                1,
+                "CCTV-1",
+                new PlaybackMetrics(1600L, 1, 750L, 8, 1, 2000000L, 900L));
+
+        api.reportPlaybackDiagnostic(rootUrl(), credentials, diagnostic);
+
+        RecordedRequest request = server.takeRequest();
+        JSONObject body = new JSONObject(request.getBody().readUtf8());
+        assertEquals("/api/v1/terminal/playback-diagnostics", request.getPath());
+        assertEquals("POST", request.getMethod());
+        assertEquals("Bearer token-1", request.getHeader("Authorization"));
+        assertEquals("device-1", request.getHeader("X-Device-Id"));
+        assertEquals("session-1", body.getString("session_id"));
+        assertEquals("sample", body.getString("event"));
+        assertEquals(1, body.getJSONObject("channel").getInt("number"));
+        assertEquals(8, body.getJSONObject("metrics").getInt("dropped_frames"));
     }
 
     @Test

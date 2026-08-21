@@ -2,6 +2,7 @@ package com.example.iptv.legacy.data;
 
 import com.example.iptv.legacy.model.TerminalCredentials;
 import com.example.iptv.legacy.model.WeatherData;
+import com.example.iptv.legacy.player.PlaybackDiagnostic;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -138,6 +139,28 @@ public final class OkHttpTerminalApi implements TerminalApi {
                     available, city, condition, temperature, observedAt, stale);
         } catch (JSONException error) {
             throw new TerminalApiException("CFG-01", "服务器返回的天气信息无效", error);
+        } finally {
+            response.close();
+        }
+    }
+
+    @Override
+    public void reportPlaybackDiagnostic(String serverUrl, TerminalCredentials credentials,
+                                         PlaybackDiagnostic diagnostic)
+            throws TerminalApiException {
+        final JSONObject json;
+        try {
+            json = diagnostic.toJson();
+        } catch (JSONException error) {
+            throw new TerminalApiException("PLY-01", "无法生成播放诊断请求", error);
+        }
+        Request request = authorizedRequest(
+                serverUrl, credentials, "/api/v1/terminal/playback-diagnostics")
+                .post(RequestBody.create(JSON, json.toString()))
+                .build();
+        Response response = execute(request);
+        try {
+            requireSuccessful(response, "上报播放诊断失败");
         } finally {
             response.close();
         }

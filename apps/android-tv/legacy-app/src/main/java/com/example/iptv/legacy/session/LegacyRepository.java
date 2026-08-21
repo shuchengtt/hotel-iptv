@@ -11,6 +11,7 @@ import com.example.iptv.legacy.data.TerminalApiException;
 import com.example.iptv.legacy.model.PublishedConfig;
 import com.example.iptv.legacy.model.TerminalCredentials;
 import com.example.iptv.legacy.model.WeatherData;
+import com.example.iptv.legacy.player.PlaybackDiagnostic;
 
 import java.io.IOException;
 import java.util.concurrent.Executor;
@@ -167,6 +168,24 @@ public final class LegacyRepository {
 
     public void setCurrentChannelId(String channelId) {
         currentChannelId = channelId;
+    }
+
+    public void reportPlaybackDiagnostic(final PlaybackDiagnostic diagnostic) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                String serverUrl = settings.getServerUrl();
+                TerminalCredentials credentials = settings.getCredentials();
+                if (serverUrl == null || credentials == null) {
+                    return;
+                }
+                try {
+                    api.reportPlaybackDiagnostic(serverUrl, credentials, diagnostic);
+                } catch (TerminalApiException ignored) {
+                    // Diagnostics must never interrupt live playback.
+                }
+            }
+        });
     }
 
     private void loadCachedThenRefreshNow() {
