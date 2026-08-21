@@ -2,7 +2,10 @@ from uuid import uuid4
 
 import pytest
 
-from iptv_api.services.diagnostic_rate_limit import DiagnosticRateLimiter
+from iptv_api.services.diagnostic_rate_limit import (
+    DiagnosticRateLimiter,
+    DiagnosticRetentionGate,
+)
 
 
 @pytest.mark.asyncio
@@ -30,3 +33,14 @@ async def test_rate_limiter_resets_after_window_and_isolates_terminals() -> None
     assert await limiter.allow(uuid4()) is True
     now[0] = 161.0
     assert await limiter.allow(first_terminal) is True
+
+
+@pytest.mark.asyncio
+async def test_retention_gate_runs_cleanup_at_most_once_per_interval() -> None:
+    now = [100.0]
+    gate = DiagnosticRetentionGate(interval_seconds=3600.0, clock=lambda: now[0])
+
+    assert await gate.should_cleanup() is True
+    assert await gate.should_cleanup() is False
+    now[0] = 3701.0
+    assert await gate.should_cleanup() is True

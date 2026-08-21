@@ -11,10 +11,10 @@ from iptv_api.config import Settings
 
 def require_test_database(database_url: str) -> None:
     database_name = (make_url(database_url).database or "").lower()
-    if "test" not in database_name:
+    if not database_name.endswith("_test"):
         raise pytest.UsageError(
             "Refusing to run tests against a non-test database; "
-            "DATABASE_URL database name must contain 'test'."
+            "DATABASE_URL database name must end with '_test'."
         )
 
 

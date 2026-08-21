@@ -26,7 +26,10 @@ from iptv_api.dependencies import get_db_session, session_factory
 from iptv_api.config import Settings
 from iptv_api.models import Asset, AuditLog, PublishedVersion, Terminal
 from iptv_api.services.assets import safe_asset_path
-from iptv_api.services.diagnostic_rate_limit import playback_diagnostic_limiter
+from iptv_api.services.diagnostic_rate_limit import (
+    playback_diagnostic_limiter,
+    playback_diagnostic_retention_gate,
+)
 from iptv_api.services.terminal_config import (
     TerminalConfigurationUnavailable,
     authenticate_terminal,
@@ -354,12 +357,13 @@ async def playback_diagnostics(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Playback diagnostic rate limit exceeded",
         )
-    await db.execute(
-        delete(AuditLog).where(
-            AuditLog.action == "terminal.playback_diagnostic",
-            AuditLog.created_at < datetime.now(UTC) - timedelta(days=7),
+    if await playback_diagnostic_retention_gate.should_cleanup():
+        await db.execute(
+            delete(AuditLog).where(
+                AuditLog.action == "terminal.playback_diagnostic",
+                AuditLog.created_at < datetime.now(UTC) - timedelta(days=7),
+            )
         )
-    )
     row = AuditLog(
         terminal_id=terminal.id,
         level=diagnostic_level(payload.event),

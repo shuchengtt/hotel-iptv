@@ -161,9 +161,9 @@ public class OkHttpTerminalApiTest {
         });
 
         server.enqueue(new MockResponse().setResponseCode(401));
-        assertErrorCode("REG-01", new ApiCall() {
+        assertErrorCode("AUTH-01", new ApiCall() {
             @Override public void run() throws Exception {
-                api.register(rootUrl(), "install-1", "1.0");
+                api.fetchConfig(rootUrl(), credentials, null);
             }
         });
 

@@ -30,6 +30,7 @@ from iptv_api.models import (
     Terminal,
 )
 from iptv_api.services import terminal_config
+from iptv_api.services.diagnostic_rate_limit import playback_diagnostic_retention_gate
 from iptv_api.services.weather import WeatherService, WeatherSnapshot
 from iptv_api.services.ws_hub import WsHub
 from iptv_api.routes.terminal import get_weather_service
@@ -37,6 +38,7 @@ from iptv_api.routes.terminal import get_weather_service
 
 @pytest_asyncio.fixture
 async def terminal_api(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
+    await playback_diagnostic_retention_gate.reset()
     await db_session.execute(delete(AuditLog))
     await db_session.execute(delete(Terminal))
     await db_session.commit()

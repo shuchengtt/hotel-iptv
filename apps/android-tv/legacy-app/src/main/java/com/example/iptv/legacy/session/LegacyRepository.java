@@ -228,22 +228,45 @@ public final class LegacyRepository {
             return;
         }
         try {
-            ConfigResponse response = api.fetchConfig(
-                    serverUrl, credentials, settings.getConfigEtag());
-            LegacySession.Snapshot current = session.snapshot();
-            if (response.getStatus() == ConfigResponse.Status.NOT_MODIFIED) {
-                if (current.getConfig() == null) {
-                    response = api.fetchConfig(serverUrl, credentials, null);
-                } else {
-                    session.publish(LegacySession.Snapshot.ready(
-                            current.getConfig(), current.getWeather(), false, null, null));
+            fetchAndApply(serverUrl, credentials);
+        } catch (TerminalApiException error) {
+            if ("AUTH-01".equals(error.getCode())) {
+                try {
+                    TerminalCredentials replacement = api.register(
+                            serverUrl,
+                            settings.getOrCreateInstallationId(),
+                            appVersion);
+                    settings.saveCredentials(replacement);
+                    fetchAndApply(serverUrl, replacement);
+                    stopBackgroundWork();
+                    startBackgroundWork();
+                    return;
+                } catch (Exception recoveryError) {
+                    publishFailure(recoveryError);
                     return;
                 }
             }
-            applyUpdated(response);
+            publishFailure(error);
         } catch (Exception error) {
             publishFailure(error);
         }
+    }
+
+    private void fetchAndApply(String serverUrl, TerminalCredentials credentials)
+            throws TerminalApiException, IOException, ConfigValidationException {
+        ConfigResponse response = api.fetchConfig(
+                serverUrl, credentials, settings.getConfigEtag());
+        LegacySession.Snapshot current = session.snapshot();
+        if (response.getStatus() == ConfigResponse.Status.NOT_MODIFIED) {
+            if (current.getConfig() == null) {
+                response = api.fetchConfig(serverUrl, credentials, null);
+            } else {
+                session.publish(LegacySession.Snapshot.ready(
+                        current.getConfig(), current.getWeather(), false, null, null));
+                return;
+            }
+        }
+        applyUpdated(response);
     }
 
     private void applyUpdated(ConfigResponse response) throws IOException,

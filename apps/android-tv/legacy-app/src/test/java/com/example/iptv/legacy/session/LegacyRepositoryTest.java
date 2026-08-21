@@ -134,6 +134,24 @@ public class LegacyRepositoryTest {
         assertEquals(diagnostic, api.diagnostic);
     }
 
+    @Test
+    public void expiredCredentialsAreReRegisteredBeforeConfigRetry() throws Exception {
+        prepareRegisteredTerminal();
+        cache.replace(validConfigJson(1651L));
+        api.configFailure = new TerminalApiException("AUTH-01", "expired");
+        api.failConfigOnce = true;
+        api.registration = new TerminalCredentials("device-2", "token-2");
+        api.configResponse = ConfigResponse.updated(
+                validConfigJson(1652L), "W/\"iptv-config-1652\"");
+
+        repository.loadCachedThenRefresh();
+
+        assertEquals("device-2", settings.credentials.getDeviceId());
+        assertEquals("token-2", settings.credentials.getToken());
+        assertEquals(1652L, session.snapshot().getConfig().getVersion());
+        assertFalse(session.snapshot().isStale());
+    }
+
     private void prepareRegisteredTerminal() {
         settings.serverUrl = "http://192.168.81.140:8080";
         settings.credentials = new TerminalCredentials("device-1", "token-1");
@@ -191,6 +209,7 @@ public class LegacyRepositoryTest {
         private TerminalCredentials registration;
         private ConfigResponse configResponse = ConfigResponse.notModified();
         private TerminalApiException configFailure;
+        private boolean failConfigOnce;
         private String diagnosticServerUrl;
         private TerminalCredentials diagnosticCredentials;
         private PlaybackDiagnostic diagnostic;
@@ -208,6 +227,12 @@ public class LegacyRepositoryTest {
         public ConfigResponse fetchConfig(String serverUrl, TerminalCredentials credentials,
                                           String etag) throws TerminalApiException {
             if (configFailure != null) {
+                if (failConfigOnce) {
+                    failConfigOnce = false;
+                    TerminalApiException failure = configFailure;
+                    configFailure = null;
+                    throw failure;
+                }
                 throw configFailure;
             }
             return configResponse;
