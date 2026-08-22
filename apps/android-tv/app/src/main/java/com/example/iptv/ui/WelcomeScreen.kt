@@ -28,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -110,12 +109,13 @@ fun WelcomeScreen(
 ) {
     val hotel = config.hotel
     val weather by weatherState.collectAsStateWithLifecycle()
-    val localTime by produceState(initialValue = clock(), key1 = clock) {
+    var localTime by remember(clock) { mutableStateOf(clock()) }
+    LaunchedEffect(clock) {
         val now = clock()
         val elapsedMillis = now.second * 1_000L + now.nano / 1_000_000L
         delay(60_000L - elapsedMillis)
         while (true) {
-            value = clock()
+            localTime = clock()
             delay(60_000L)
         }
     }
