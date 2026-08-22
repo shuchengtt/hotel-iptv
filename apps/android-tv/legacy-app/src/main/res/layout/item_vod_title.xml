@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="210dp" android:layout_height="300dp" android:layout_marginRight="18dp"
+    android:background="@drawable/unfocused_tile" android:clickable="true" android:focusable="true"
+    android:orientation="vertical" android:padding="8dp">
+    <ImageView android:id="@+id/vod_title_cover" android:layout_width="match_parent"
+        android:layout_height="232dp" android:background="#FF30373D" android:contentDescription="@null"
+        android:scaleType="centerCrop" />
+    <TextView android:id="@+id/vod_title_name" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:ellipsize="end"
+        android:gravity="center_vertical" android:maxLines="2" android:textColor="#FFFFFFFF"
+        android:textSize="19sp" />
+</LinearLayout>

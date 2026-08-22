@@ -12,6 +12,7 @@ data class PublishedConfig(
     val hotel: HotelContent? = null,
     val channels: List<Channel> = emptyList(),
     val announcements: List<Announcement> = emptyList(),
+    val vod: List<VodTitle> = emptyList(),
 )
 
 @Serializable
@@ -48,6 +49,31 @@ data class Announcement(
     @SerialName("sort_order") val sortOrder: Int,
 )
 
+@Serializable
+data class VodTitle(
+    val id: String,
+    val title: String,
+    val category: String,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    val introduction: String,
+    @SerialName("sort_order") val sortOrder: Int,
+    val episodes: List<VodEpisode>,
+)
+
+@Serializable
+data class VodEpisode(
+    val id: String,
+    @SerialName("episode_number") val episodeNumber: Int,
+    val name: String,
+    @SerialName("media_url") val mediaUrl: String,
+    @SerialName("duration_ms") val durationMs: Long,
+    val width: Int,
+    val height: Int,
+    @SerialName("video_codec") val videoCodec: String,
+    @SerialName("audio_codec") val audioCodec: String,
+    @SerialName("sort_order") val sortOrder: Int,
+)
+
 fun PublishedConfig.validate(): PublishedConfig {
     require(version > 0) { "配置版本无效" }
     require(etag.isNotBlank()) { "配置 ETag 为空" }
@@ -63,7 +89,32 @@ fun PublishedConfig.validate(): PublishedConfig {
             "频道 ${channel.number} 的播放地址无效"
         }
     }
+    val categories = setOf("movie", "tv_series", "variety", "animation", "short_drama")
+    require(vod.map { it.id }.distinct().size == vod.size) { "点播节目 ID 重复" }
+    val episodes = vod.flatMap(VodTitle::episodes)
+    require(episodes.map { it.id }.distinct().size == episodes.size) { "点播分集 ID 重复" }
+    vod.forEach { title ->
+        require(title.id.isNotBlank() && title.title.isNotBlank()) { "点播节目信息不完整" }
+        require(title.category in categories) { "点播节目分类无效" }
+        require(title.episodes.isNotEmpty()) { "点播节目必须包含分集" }
+        title.coverUrl?.let { requireHttpUrl(it, "点播封面地址无效") }
+        title.episodes.forEach { episode ->
+            require(episode.id.isNotBlank() && episode.name.isNotBlank()) { "点播分集信息不完整" }
+            require(episode.episodeNumber > 0) { "点播集数必须大于 0" }
+            require(episode.durationMs > 0 && episode.width > 0 && episode.height > 0) { "点播媒体信息无效" }
+            require(episode.videoCodec == "h264" && episode.audioCodec == "aac") { "点播媒体编码不兼容" }
+            requireHttpUrl(episode.mediaUrl, "点播媒体地址无效")
+        }
+    }
     return this
+}
+
+private fun requireHttpUrl(value: String, message: String) {
+    val valid = runCatching {
+        val uri = URI(value)
+        uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank()
+    }.getOrDefault(false)
+    require(valid) { message }
 }
 
 sealed interface ConfigState {

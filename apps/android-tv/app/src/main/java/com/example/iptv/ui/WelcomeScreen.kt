@@ -28,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -107,20 +106,21 @@ fun WelcomeScreen(
     clock: () -> LocalTime = LocalTime::now,
     onLive: () -> Unit,
     onAnnouncements: () -> Unit,
+    onVod: () -> Unit = {},
 ) {
     val hotel = config.hotel
     val weather by weatherState.collectAsStateWithLifecycle()
-    val localTime by produceState(initialValue = clock(), key1 = clock) {
+    var localTime by remember(clock) { mutableStateOf(clock()) }
+    LaunchedEffect(clock) {
         val now = clock()
         val elapsedMillis = now.second * 1_000L + now.nano / 1_000_000L
         delay(60_000L - elapsedMillis)
         while (true) {
-            value = clock()
+            localTime = clock()
             delay(60_000L)
         }
     }
     val tileFocusRequesters = remember { List(4) { FocusRequester() } }
-    var showDevelopmentDialog by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         tileFocusRequesters.first().requestFocus()
     }
@@ -248,7 +248,7 @@ fun WelcomeScreen(
                     label = "电影播放",
                     testTag = "home-tile-movie",
                     icon = Icons.Outlined.Movie,
-                    onClick = { showDevelopmentDialog = true },
+                    onClick = onVod,
                     focusRequester = tileFocusRequesters[2],
                     left = tileFocusRequesters[1],
                     right = tileFocusRequesters[3],
@@ -266,9 +266,6 @@ fun WelcomeScreen(
         }
     }
 
-    if (showDevelopmentDialog) {
-        DevelopmentDialog(onDismiss = { showDevelopmentDialog = false })
-    }
 }
 
 @Composable

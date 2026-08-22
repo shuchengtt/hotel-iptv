@@ -15,6 +15,9 @@ class NavigationTest {
                 "hotel",
                 "announcements",
                 "announcements/{announcementId}",
+                "vod",
+                "vod/{titleId}",
+                "vod/{titleId}/{episodeId}/play",
             ),
             Routes.all,
         )

@@ -28,6 +28,27 @@ public class ConfigJsonParserTest {
         assertEquals("rtsp://192.168.81.140:8554/live/cctv1",
                 value.getChannels().get(0).getRtspUrl());
         assertEquals("今晚进行网络维护", value.getAnnouncements().get(0).getSummary());
+        assertEquals(0, value.getVod().size());
+    }
+
+    @Test
+    public void parsesAndValidatesVodCatalog() throws Exception {
+        String base = fixtureWithChannels();
+        String valid = base.substring(0, base.length() - 1) + ",\"vod\":[" + vodTitle(
+                "title-1", "episode-1", "movie", 1, "https://host/movie.mp4") + "]}";
+        PublishedConfig value = new ConfigJsonParser().parse(valid);
+        assertEquals("movie", value.getVod().get(0).getCategory());
+        assertEquals("https://host/movie.mp4",
+                value.getVod().get(0).getEpisodes().get(0).getMediaUrl());
+        assertUnmodifiable(value.getVod());
+        assertUnmodifiable(value.getVod().get(0).getEpisodes());
+
+        assertInvalid(valid.replace("https://host/movie.mp4", "rtsp://host/movie"),
+                "点播媒体地址无效");
+        assertInvalid(valid.replace("\"episode_number\":1", "\"episode_number\":0"),
+                "点播集数必须大于 0");
+        assertInvalid(valid.replace("\"category\":\"movie\"", "\"category\":\"other\""),
+                "点播节目分类无效");
     }
 
     @Test
@@ -164,5 +185,16 @@ public class ConfigJsonParserTest {
 
     private static String jsonString(String value) {
         return value == null ? "null" : "\"" + value + "\"";
+    }
+
+    private static String vodTitle(String titleId, String episodeId, String category,
+                                   int episodeNumber, String mediaUrl) {
+        return "{\"id\":\"" + titleId + "\",\"title\":\"演示节目\","
+                + "\"category\":\"" + category + "\",\"cover_url\":null,"
+                + "\"introduction\":\"简介\",\"sort_order\":1,\"episodes\":[{"
+                + "\"id\":\"" + episodeId + "\",\"episode_number\":" + episodeNumber + ","
+                + "\"name\":\"正片\",\"media_url\":\"" + mediaUrl + "\","
+                + "\"duration_ms\":300000,\"width\":1920,\"height\":1080,"
+                + "\"video_codec\":\"h264\",\"audio_codec\":\"aac\",\"sort_order\":1}]}";
     }
 }

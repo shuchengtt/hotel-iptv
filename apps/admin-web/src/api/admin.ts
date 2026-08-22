@@ -22,6 +22,13 @@ import type {
   RuntimeStream,
   RuntimeSummary,
   TerminalStatus,
+  VodEpisodeCreate,
+  VodEpisodeDraft,
+  VodEpisodePatch,
+  VodStorageUsage,
+  VodTitleCreate,
+  VodTitleDraft,
+  VodTitlePatch,
 } from '@/types/contracts'
 
 interface HotelApi {
@@ -73,6 +80,39 @@ interface AssetApi {
   size_bytes: number
 }
 
+interface VodEpisodeApi {
+  id: string
+  title_id: string
+  episode_number: number
+  name: string
+  media_url: string
+  original_filename: string
+  content_type: string
+  size_bytes: number
+  duration_ms: number
+  width: number
+  height: number
+  video_codec: 'h264'
+  audio_codec: 'aac'
+  sort_order: number
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+interface VodTitleApi {
+  id: string
+  title: string
+  category: VodTitleDraft['category']
+  cover_asset_id: string | null
+  introduction: string
+  sort_order: number
+  enabled: boolean
+  episodes: VodEpisodeApi[]
+  created_at: string
+  updated_at: string
+}
+
 interface ProbeApi {
   video_codec: string | null
   audio_codec: string | null
@@ -116,6 +156,26 @@ interface PublishedPayloadApi {
   hotel: PublishedHotelApi | null
   channels: PublishedChannelApi[]
   announcements: PublishedAnnouncementApi[]
+  vod?: Array<{
+    id: string
+    title: string
+    category: VodTitleDraft['category']
+    cover_asset_id: string | null
+    introduction: string
+    sort_order: number
+    episodes: Array<{
+      id: string
+      episode_number: number
+      name: string
+      storage_key: string
+      duration_ms: number
+      width: number
+      height: number
+      video_codec: 'h264'
+      audio_codec: 'aac'
+      sort_order: number
+    }>
+  }>
 }
 
 interface PublishedVersionApi {
@@ -238,6 +298,43 @@ function mapAsset(value: AssetApi): Asset {
   }
 }
 
+function mapVodEpisode(value: VodEpisodeApi): VodEpisodeDraft {
+  return {
+    id: value.id,
+    titleId: value.title_id,
+    episodeNumber: value.episode_number,
+    name: value.name,
+    mediaUrl: value.media_url,
+    originalFilename: value.original_filename,
+    contentType: value.content_type,
+    sizeBytes: value.size_bytes,
+    durationMs: value.duration_ms,
+    width: value.width,
+    height: value.height,
+    videoCodec: value.video_codec,
+    audioCodec: value.audio_codec,
+    sortOrder: value.sort_order,
+    enabled: value.enabled,
+    createdAt: value.created_at,
+    updatedAt: value.updated_at,
+  }
+}
+
+function mapVodTitle(value: VodTitleApi): VodTitleDraft {
+  return {
+    id: value.id,
+    title: value.title,
+    category: value.category,
+    coverAssetId: value.cover_asset_id,
+    introduction: value.introduction,
+    sortOrder: value.sort_order,
+    enabled: value.enabled,
+    episodes: value.episodes.map(mapVodEpisode),
+    createdAt: value.created_at,
+    updatedAt: value.updated_at,
+  }
+}
+
 function mapRuntimeLog(value: RuntimeLogApi): RuntimeLog {
   return {
     id: value.id,
@@ -294,6 +391,26 @@ function announcementPayload(value: AnnouncementPatch): Record<string, unknown> 
   })
 }
 
+function vodTitlePayload(value: VodTitlePatch): Record<string, unknown> {
+  return compact({
+    title: value.title,
+    category: value.category,
+    cover_asset_id: value.coverAssetId,
+    introduction: value.introduction,
+    sort_order: value.sortOrder,
+    enabled: value.enabled,
+  })
+}
+
+function vodEpisodePayload(value: VodEpisodePatch): Record<string, unknown> {
+  return compact({
+    episode_number: value.episodeNumber,
+    name: value.name,
+    sort_order: value.sortOrder,
+    enabled: value.enabled,
+  })
+}
+
 function compact(value: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined))
 }
@@ -327,6 +444,26 @@ function mapPublishedPayload(value: PublishedPayloadApi): PublishedPayload {
       endsAt: item.ends_at,
       sortOrder: item.sort_order,
     })),
+    vod: (value.vod ?? []).map((title) => ({
+      id: title.id,
+      title: title.title,
+      category: title.category,
+      coverAssetId: title.cover_asset_id,
+      introduction: title.introduction,
+      sortOrder: title.sort_order,
+      episodes: title.episodes.map((episode) => ({
+        id: episode.id,
+        episodeNumber: episode.episode_number,
+        name: episode.name,
+        storageKey: episode.storage_key,
+        durationMs: episode.duration_ms,
+        width: episode.width,
+        height: episode.height,
+        videoCodec: episode.video_codec,
+        audioCodec: episode.audio_codec,
+        sortOrder: episode.sort_order,
+      })),
+    })),
   }
 }
 
@@ -343,6 +480,11 @@ async function listChannels(): Promise<ChannelDraft[]> {
 async function listAnnouncements(): Promise<AnnouncementDraft[]> {
   const { data } = await http.get<AnnouncementApi[]>('/draft/announcements')
   return data.map(mapAnnouncement)
+}
+
+async function listVodTitles(): Promise<VodTitleDraft[]> {
+  const { data } = await http.get<VodTitleApi[]>('/draft/vod/titles')
+  return data.map(mapVodTitle)
 }
 
 async function updateHotel(value: HotelDraftPatch): Promise<HotelDraft> {
@@ -369,18 +511,20 @@ async function listRuntimeLogs(filters: RuntimeLogFilters = {}): Promise<Runtime
 
 export const adminApi = {
   async getDraft(): Promise<DraftSnapshot> {
-    const [hotel, channels, announcements] = await Promise.all([
+    const [hotel, channels, announcements, vodTitles] = await Promise.all([
       getHotelDraft(),
       listChannels(),
       listAnnouncements(),
+      listVodTitles(),
     ])
-    return { hotel, channels, announcements, assets: [] }
+    return { hotel, channels, announcements, vodTitles, assets: [] }
   },
 
   getHotel: getHotelDraft,
   getHotelDraft,
   listChannels,
   listAnnouncements,
+  listVodTitles,
   updateHotel,
 
   async updateHotelDraft(value: HotelDraftPatch): Promise<HotelDraft> {
@@ -448,6 +592,68 @@ export const adminApi = {
 
   async deleteAnnouncement(announcementId: string): Promise<void> {
     await http.delete(`/draft/announcements/${announcementId}`)
+  },
+
+  async createVodTitle(value: VodTitleCreate): Promise<VodTitleDraft> {
+    const { data } = await http.post<VodTitleApi>('/draft/vod/titles', vodTitlePayload(value))
+    return mapVodTitle(data)
+  },
+
+  async updateVodTitle(titleId: string, value: VodTitlePatch): Promise<VodTitleDraft> {
+    const { data } = await http.patch<VodTitleApi>(
+      `/draft/vod/titles/${titleId}`,
+      vodTitlePayload(value),
+    )
+    return mapVodTitle(data)
+  },
+
+  async deleteVodTitle(titleId: string): Promise<void> {
+    await http.delete(`/draft/vod/titles/${titleId}`)
+  },
+
+  async uploadVodEpisode(
+    titleId: string,
+    file: File,
+    value: VodEpisodeCreate,
+    onProgress?: (percent: number) => void,
+  ): Promise<VodEpisodeDraft> {
+    const payload = new FormData()
+    payload.append('file', file)
+    payload.append('episode_number', String(value.episodeNumber))
+    payload.append('name', value.name)
+    payload.append('sort_order', String(value.sortOrder))
+    payload.append('enabled', String(value.enabled))
+    const { data } = await http.post<VodEpisodeApi>(
+      `/draft/vod/titles/${titleId}/episodes`,
+      payload,
+      {
+        onUploadProgress(event) {
+          if (event.total && onProgress) {
+            onProgress(Math.round(event.loaded * 100 / event.total))
+          }
+        },
+      },
+    )
+    return mapVodEpisode(data)
+  },
+
+  async updateVodEpisode(episodeId: string, value: VodEpisodePatch): Promise<VodEpisodeDraft> {
+    const { data } = await http.patch<VodEpisodeApi>(
+      `/draft/vod/episodes/${episodeId}`,
+      vodEpisodePayload(value),
+    )
+    return mapVodEpisode(data)
+  },
+
+  async deleteVodEpisode(episodeId: string): Promise<void> {
+    await http.delete(`/draft/vod/episodes/${episodeId}`)
+  },
+
+  async getVodStorageUsage(): Promise<VodStorageUsage> {
+    const { data } = await http.get<{ used_bytes: number; episode_count: number }>(
+      '/draft/vod/storage',
+    )
+    return { usedBytes: data.used_bytes, episodeCount: data.episode_count }
   },
 
   async listAssets(): Promise<Asset[]> {

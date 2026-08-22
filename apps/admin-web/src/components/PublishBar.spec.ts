@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
-  getHotel: vi.fn(), listChannels: vi.fn(), listAnnouncements: vi.fn(), listAssets: vi.fn(),
+  getHotel: vi.fn(), listChannels: vi.fn(), listAnnouncements: vi.fn(), listAssets: vi.fn(), listVodTitles: vi.fn(),
   getCurrentPublishedVersion: vi.fn(), publish: vi.fn(),
 }))
 vi.mock('@/api/admin', () => ({ adminApi: api }))
@@ -29,6 +29,7 @@ describe('PublishBar', () => {
     api.listChannels.mockResolvedValue([])
     api.listAnnouncements.mockResolvedValue([])
     api.listAssets.mockResolvedValue([])
+    api.listVodTitles.mockResolvedValue([])
     api.getCurrentPublishedVersion.mockResolvedValue({ id: 'version-1', version: 1, createdAt: '2026-08-13T08:00:00+08:00', publicPayload: { hotel: null, channels: [], announcements: [] } })
   })
 

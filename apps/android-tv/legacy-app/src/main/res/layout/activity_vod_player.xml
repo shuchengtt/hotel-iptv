@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:background="#000000">
+    <com.google.android.exoplayer2.ui.PlayerView android:id="@+id/vod_player"
+        android:layout_width="match_parent" android:layout_height="match_parent"
+        android:focusable="true" android:keepScreenOn="true" />
+    <LinearLayout android:id="@+id/vod_player_controls" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_gravity="bottom" android:background="#CC000000"
+        android:orientation="vertical" android:padding="20dp">
+        <TextView android:id="@+id/vod_player_title" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textColor="#FFFFFFFF" android:textSize="21sp" />
+        <TextView android:id="@+id/vod_player_time" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="5dp"
+            android:textColor="#FFD5DBDF" android:textSize="16sp" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="64dp"
+            android:layout_marginTop="10dp" android:gravity="center" android:orientation="horizontal">
+            <Button android:id="@+id/vod_previous" style="@style/VodPlayerButton" android:text="@string/vod_previous" />
+            <Button android:id="@+id/vod_rewind" style="@style/VodPlayerButton" android:text="@string/vod_rewind" />
+            <Button android:id="@+id/vod_play_pause" style="@style/VodPlayerButton" android:text="@string/vod_play_pause" />
+            <Button android:id="@+id/vod_forward" style="@style/VodPlayerButton" android:text="@string/vod_forward" />
+            <Button android:id="@+id/vod_next" style="@style/VodPlayerButton" android:text="@string/vod_next" />
+            <Button android:id="@+id/vod_episode_toggle" style="@style/VodPlayerButton" android:text="@string/vod_episodes" />
+        </LinearLayout>
+    </LinearLayout>
+    <ScrollView android:id="@+id/vod_episode_panel" android:layout_width="300dp"
+        android:layout_height="match_parent" android:layout_gravity="right" android:background="#EE1C2126"
+        android:padding="20dp" android:visibility="gone">
+        <LinearLayout android:id="@+id/vod_player_episodes" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:orientation="vertical" />
+    </ScrollView>
+</FrameLayout>

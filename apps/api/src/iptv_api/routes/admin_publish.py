@@ -9,6 +9,7 @@ from iptv_api.dependencies import (
     require_admin_session,
     require_csrf,
 )
+from iptv_api.config import Settings
 from iptv_api.services.probe import SourceProbe
 from iptv_api.services.publish import (
     PublishInProgress,
@@ -20,6 +21,7 @@ from iptv_api.services.publish import (
 
 
 router = APIRouter(prefix="/api/v1/admin/publish", tags=["admin-publish"])
+settings = Settings()
 
 
 @router.post("")
@@ -33,6 +35,7 @@ async def publish(
         SourceProbe(),
         request.app.state.stream_manager,
         request.app.state.ws_hub,
+        vod_dir=settings.vod_dir,
     )
     try:
         result = await service.publish(admin_session.admin.id)

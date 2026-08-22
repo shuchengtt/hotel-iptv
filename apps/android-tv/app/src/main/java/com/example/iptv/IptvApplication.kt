@@ -9,6 +9,7 @@ import com.example.iptv.data.HttpTerminalApi
 import com.example.iptv.data.RegistrationCoordinator
 import com.example.iptv.data.RoomConfigCache
 import com.example.iptv.data.SettingsStore
+import com.example.iptv.data.VodResumeStore
 import okhttp3.OkHttpClient
 
 class IptvApplication : Application() {
@@ -20,11 +21,14 @@ class IptvApplication : Application() {
         private set
     lateinit var weatherRepository: DefaultWeatherRepository
         private set
+    lateinit var vodResumeStore: VodResumeStore
+        private set
 
     override fun onCreate() {
         super.onCreate()
         val client = OkHttpClient()
         settings = SettingsStore(this)
+        vodResumeStore = VodResumeStore(this)
         val api = HttpTerminalApi(client)
         registration = RegistrationCoordinator(settings, api, BuildConfig.VERSION_NAME)
         repository = DefaultConfigRepository(

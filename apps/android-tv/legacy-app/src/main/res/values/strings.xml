@@ -11,6 +11,15 @@
     <string name="movie_playback">电影播放</string>
     <string name="announcement_info">公告信息</string>
     <string name="feature_in_development">功能正在开发中</string>
+    <string name="vod_empty">该分类暂无内容</string>
+    <string name="vod_play_now">立即播放</string>
+    <string name="vod_resume">继续播放</string>
+    <string name="vod_episodes">选集</string>
+    <string name="vod_previous">上一集</string>
+    <string name="vod_next">下一集</string>
+    <string name="vod_rewind">后退 10 秒</string>
+    <string name="vod_forward">快进 10 秒</string>
+    <string name="vod_play_pause">播放/暂停</string>
     <string name="connecting_live">正在连接直播</string>
     <string name="no_live_channels">当前没有已发布频道</string>
     <string name="channel_list">频道列表</string>

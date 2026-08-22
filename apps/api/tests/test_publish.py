@@ -2,7 +2,8 @@ import asyncio
 import threading
 import time
 from dataclasses import dataclass
-from uuid import UUID
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -17,7 +18,10 @@ from iptv_api.models import (
     CurrentPublishedVersion,
     DraftChannel,
     PublishedVersion,
+    VodEpisode,
+    VodTitle,
 )
+from iptv_api.schemas import build_published_snapshot
 from iptv_api.security import decrypt_source_secret, encrypt_source_secret
 from iptv_api.services.probe import ProbeResult
 from iptv_api.services.publish import (
@@ -276,6 +280,183 @@ async def test_publish_switches_only_after_candidate_and_production_are_ready(
     )
     assert private["source_password_encrypted"] != "new-password"
     assert "new-secret" not in str(private)
+
+
+def _vod_episode(title_id: UUID, *, number: int, enabled: bool = True) -> VodEpisode:
+    return VodEpisode(
+        title_id=title_id,
+        episode_number=number,
+        name=f"第 {number} 集",
+        storage_key=f"{uuid4()}.mp4",
+        original_filename=f"episode-{number}.mp4",
+        content_type="video/mp4",
+        size_bytes=1024,
+        duration_ms=60_000,
+        width=1280,
+        height=720,
+        video_codec="h264",
+        audio_codec="aac",
+        sort_order=number,
+        enabled=enabled,
+    )
+
+
+@pytest.mark.asyncio
+async def test_snapshot_includes_only_enabled_vod_in_stable_order(db_session) -> None:
+    await db_session.execute(delete(VodEpisode))
+    await db_session.execute(delete(VodTitle))
+    first = VodTitle(
+        title="先显示",
+        category="animation",
+        introduction="动画介绍",
+        sort_order=10,
+        enabled=True,
+    )
+    second = VodTitle(
+        title="后显示",
+        category="movie",
+        introduction="电影介绍",
+        sort_order=20,
+        enabled=True,
+    )
+    hidden = VodTitle(
+        title="已停用",
+        category="variety",
+        introduction="",
+        sort_order=0,
+        enabled=False,
+    )
+    db_session.add_all([first, second, hidden])
+    await db_session.flush()
+    db_session.add_all(
+        [
+            _vod_episode(first.id, number=2),
+            _vod_episode(first.id, number=1),
+            _vod_episode(first.id, number=3, enabled=False),
+            _vod_episode(second.id, number=1),
+            _vod_episode(hidden.id, number=1),
+        ]
+    )
+    await db_session.flush()
+
+    snapshot = await db_session.run_sync(build_published_snapshot)
+
+    assert [item["title"] for item in snapshot.public_payload["vod"]] == [
+        "先显示",
+        "后显示",
+    ]
+    assert [
+        item["episode_number"]
+        for item in snapshot.public_payload["vod"][0]["episodes"]
+    ] == [1, 2]
+    assert "original_filename" not in str(snapshot.public_payload["vod"])
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_publish_rejects_enabled_vod_without_episode(
+    db_session, publish_state, tmp_path
+) -> None:
+    await db_session.execute(delete(VodEpisode))
+    await db_session.execute(delete(VodTitle))
+    await db_session.commit()
+    title = VodTitle(
+        title="空节目",
+        category="tv_series",
+        introduction="",
+        enabled=True,
+    )
+    db_session.add(title)
+    await db_session.commit()
+    title_id = title.id
+    service = PublishService(
+        db_session,
+        FakeProbe(),
+        FakeStreamManager(),
+        FakeWsHub(),
+        vod_dir=tmp_path,
+    )
+
+    with pytest.raises(PublishRejected, match="至少需要一个"):
+        await service.publish(publish_state.actor_id)
+
+    await db_session.execute(delete(VodTitle).where(VodTitle.id == title_id))
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_publish_rejects_missing_vod_file(
+    db_session, publish_state, tmp_path
+) -> None:
+    await db_session.execute(delete(VodEpisode))
+    await db_session.execute(delete(VodTitle))
+    await db_session.commit()
+    title = VodTitle(
+        title="文件缺失",
+        category="movie",
+        introduction="",
+        enabled=True,
+    )
+    db_session.add(title)
+    await db_session.flush()
+    episode = _vod_episode(title.id, number=1)
+    db_session.add(episode)
+    await db_session.commit()
+    title_id = title.id
+    episode_id = episode.id
+    service = PublishService(
+        db_session,
+        FakeProbe(),
+        FakeStreamManager(),
+        FakeWsHub(),
+        vod_dir=tmp_path,
+    )
+
+    with pytest.raises(PublishRejected, match="本地文件不存在"):
+        await service.publish(publish_state.actor_id)
+
+    await db_session.execute(delete(VodEpisode).where(VodEpisode.id == episode_id))
+    await db_session.execute(delete(VodTitle).where(VodTitle.id == title_id))
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_publish_accepts_existing_vod_file(
+    db_session, publish_state, tmp_path: Path
+) -> None:
+    await db_session.execute(delete(VodEpisode))
+    await db_session.execute(delete(VodTitle))
+    await db_session.commit()
+    title = VodTitle(
+        title="可发布电影",
+        category="movie",
+        introduction="本地演示",
+        enabled=True,
+    )
+    db_session.add(title)
+    await db_session.flush()
+    episode = _vod_episode(title.id, number=1)
+    db_session.add(episode)
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    (media_dir / episode.storage_key).write_bytes(b"local-media")
+    await db_session.commit()
+    service = PublishService(
+        db_session,
+        FakeProbe(),
+        FakeStreamManager(),
+        FakeWsHub(),
+        vod_dir=tmp_path,
+    )
+
+    result = await service.publish(publish_state.actor_id)
+
+    persisted = await db_session.get(PublishedVersion, result.id)
+    assert persisted is not None
+    assert persisted.public_payload["vod"][0]["title"] == "可发布电影"
+    await db_session.execute(delete(VodEpisode).where(VodEpisode.id == episode.id))
+    await db_session.execute(delete(VodTitle).where(VodTitle.id == title.id))
+    await db_session.commit()
 
 
 @pytest.mark.asyncio

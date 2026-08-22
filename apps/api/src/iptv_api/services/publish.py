@@ -3,6 +3,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Protocol, cast
 from uuid import UUID, uuid4
 
@@ -15,6 +16,7 @@ from iptv_api.models import (
     CurrentPublishedVersion,
     PublishedVersion,
 )
+from iptv_api.config import Settings
 from iptv_api.schemas import build_published_snapshot
 from iptv_api.security import decrypt_source_secret
 from iptv_api.services.probe import ProbeError, SourceCredentials, SourceProbe
@@ -23,6 +25,7 @@ from iptv_api.services.source_input import (
     published_source_mode,
 )
 from iptv_api.services.streams import SourceType, StreamManager, StreamSpec
+from iptv_api.services.vod_media import VodMediaError, safe_vod_media_path
 
 
 logger = logging.getLogger(__name__)
@@ -80,11 +83,14 @@ class PublishService:
         source_probe: SourceProbe,
         stream_manager: StreamManager,
         ws_hub: BroadcastHub,
+        *,
+        vod_dir: Path | None = None,
     ) -> None:
         self._session = session
         self._source_probe = source_probe
         self._stream_manager = stream_manager
         self._ws_hub = ws_hub
+        self._vod_dir = vod_dir or Settings().vod_dir
 
     async def publish(self, actor_id: UUID) -> PublishedVersionRead:
         job_id = uuid4()
@@ -105,6 +111,7 @@ class PublishService:
             )
             self._session.add(candidate)
             await self._session.flush()
+            _validate_vod_files(candidate.public_payload, self._vod_dir)
 
             new_specs = _stream_specs(candidate)
             changed_specs = _changed_specs(old_specs, new_specs)
@@ -528,3 +535,31 @@ def _safe_failure_message(exc: Exception) -> str:
         return str(exc)
     logger.exception("Unexpected publication failure")
     return "发布执行失败，请检查直播源和媒体服务状态"
+
+
+def _validate_vod_files(payload: Mapping[str, object], vod_dir: Path) -> None:
+    values = payload.get("vod", [])
+    if not isinstance(values, list):
+        raise PublishError("发布快照中的点播目录无效")
+    for title in values:
+        if not isinstance(title, Mapping):
+            raise PublishError("发布快照中的点播节目信息无效")
+        title_name = _required_text(title, "title")
+        episodes = title.get("episodes", [])
+        if not isinstance(episodes, list) or not episodes:
+            raise PublishError(f"点播节目“{title_name}”至少需要一个已启用剧集")
+        for episode in episodes:
+            if not isinstance(episode, Mapping):
+                raise PublishError(f"点播节目“{title_name}”的剧集信息无效")
+            episode_name = _required_text(episode, "name")
+            storage_key = _required_text(episode, "storage_key")
+            try:
+                media_path = safe_vod_media_path(vod_dir, storage_key)
+            except VodMediaError as exc:
+                raise PublishError(
+                    f"点播节目“{title_name}”的剧集“{episode_name}”文件路径无效"
+                ) from exc
+            if not media_path.is_file():
+                raise PublishError(
+                    f"点播节目“{title_name}”的剧集“{episode_name}”本地文件不存在"
+                )

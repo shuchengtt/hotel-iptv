@@ -4,6 +4,8 @@ import com.example.iptv.legacy.model.Announcement;
 import com.example.iptv.legacy.model.Channel;
 import com.example.iptv.legacy.model.HotelContent;
 import com.example.iptv.legacy.model.PublishedConfig;
+import com.example.iptv.legacy.model.VodEpisode;
+import com.example.iptv.legacy.model.VodTitle;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -29,7 +31,9 @@ public final class ConfigJsonParser {
             List<Channel> channels = parseChannels(root.optJSONArray("channels"));
             List<Announcement> announcements = parseAnnouncements(
                     root.optJSONArray("announcements"));
-            return new PublishedConfig(version, etag, serverTime, hotel, channels, announcements);
+            List<VodTitle> vod = parseVod(root.optJSONArray("vod"));
+            return new PublishedConfig(version, etag, serverTime, hotel, channels, announcements,
+                    vod);
         } catch (ConfigValidationException error) {
             throw error;
         } catch (JSONException error) {
@@ -150,6 +154,92 @@ public final class ConfigJsonParser {
             ));
         }
         return announcements;
+    }
+
+    private static List<VodTitle> parseVod(JSONArray values)
+            throws JSONException, ConfigValidationException {
+        List<VodTitle> titles = new ArrayList<VodTitle>();
+        Set<String> titleIds = new HashSet<String>();
+        Set<String> episodeIds = new HashSet<String>();
+        Set<String> categories = new HashSet<String>();
+        categories.add("movie");
+        categories.add("tv_series");
+        categories.add("variety");
+        categories.add("animation");
+        categories.add("short_drama");
+        if (values == null) {
+            return titles;
+        }
+        for (int index = 0; index < values.length(); index++) {
+            JSONObject value = values.getJSONObject(index);
+            String id = text(value, "id");
+            String title = text(value, "title");
+            String category = text(value, "category");
+            if (isBlank(id) || isBlank(title)) {
+                throw new ConfigValidationException("点播节目信息不完整");
+            }
+            if (!titleIds.add(id)) {
+                throw new ConfigValidationException("点播节目 ID 重复");
+            }
+            if (!categories.contains(category)) {
+                throw new ConfigValidationException("点播节目分类无效");
+            }
+            String coverUrl = nullableText(value, "cover_url");
+            validateHttpUrl(coverUrl, "点播封面地址无效");
+            JSONArray episodeValues = value.optJSONArray("episodes");
+            if (episodeValues == null || episodeValues.length() == 0) {
+                throw new ConfigValidationException("点播节目必须包含分集");
+            }
+            List<VodEpisode> episodes = new ArrayList<VodEpisode>();
+            for (int episodeIndex = 0; episodeIndex < episodeValues.length(); episodeIndex++) {
+                JSONObject episode = episodeValues.getJSONObject(episodeIndex);
+                String episodeId = text(episode, "id");
+                String name = text(episode, "name");
+                int number = episode.optInt("episode_number", 0);
+                long duration = episode.optLong("duration_ms", 0L);
+                int width = episode.optInt("width", 0);
+                int height = episode.optInt("height", 0);
+                if (isBlank(episodeId) || isBlank(name)) {
+                    throw new ConfigValidationException("点播分集信息不完整");
+                }
+                if (!episodeIds.add(episodeId)) {
+                    throw new ConfigValidationException("点播分集 ID 重复");
+                }
+                if (number <= 0) {
+                    throw new ConfigValidationException("点播集数必须大于 0");
+                }
+                if (duration <= 0L || width <= 0 || height <= 0) {
+                    throw new ConfigValidationException("点播媒体信息无效");
+                }
+                String mediaUrl = text(episode, "media_url");
+                if (!hasHttpHost(mediaUrl)) {
+                    throw new ConfigValidationException("点播媒体地址无效");
+                }
+                String videoCodec = text(episode, "video_codec");
+                String audioCodec = text(episode, "audio_codec");
+                if (!"h264".equals(videoCodec) || !"aac".equals(audioCodec)) {
+                    throw new ConfigValidationException("点播媒体编码不兼容");
+                }
+                episodes.add(new VodEpisode(
+                        episodeId, number, name, mediaUrl, duration, width, height,
+                        videoCodec, audioCodec, episode.optInt("sort_order", 0)));
+            }
+            titles.add(new VodTitle(
+                    id, title, category, coverUrl, text(value, "introduction"),
+                    value.optInt("sort_order", 0), episodes));
+        }
+        return titles;
+    }
+
+    private static boolean hasHttpHost(String value) {
+        if (!hasScheme(value, "http", "https")) {
+            return false;
+        }
+        try {
+            return !isBlank(new URI(value).getHost());
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static void validateHttpUrl(String value, String message)

@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   listChannels: vi.fn(),
   listAnnouncements: vi.fn(),
   listAssets: vi.fn(),
+  listVodTitles: vi.fn(),
   updateHotel: vi.fn(),
   uploadAsset: vi.fn(),
   publish: vi.fn(),
@@ -68,6 +69,7 @@ describe('HotelView', () => {
     api.listChannels.mockResolvedValue([])
     api.listAnnouncements.mockResolvedValue([])
     api.listAssets.mockResolvedValue(structuredClone(assets))
+    api.listVodTitles.mockResolvedValue([])
     api.updateHotel.mockImplementation(async (patch) => ({ ...hotel, ...patch }))
   })
 

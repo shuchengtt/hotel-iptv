@@ -44,8 +44,10 @@ services:
       PUBLIC_RTSP_PORT: ${PUBLIC_RTSP_PORT:-8554}
       MEDIAMTX_API_URL: http://mediamtx:9997
       ASSETS_DIR: /data/assets
+      VOD_DIR: /data/vod
     volumes:
       - assets_data:/data/assets
+      - vod_data:/data/vod
     depends_on:
       postgres:
         condition: service_healthy
@@ -101,6 +103,7 @@ services:
     image: nginx:1.27-alpine
     volumes:
       - ./infra/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - vod_data:/data/vod:ro
     ports:
       - "8080:80"
     depends_on:
@@ -126,3 +129,4 @@ networks:
 volumes:
   postgres_data:
   assets_data:
+  vod_data:
