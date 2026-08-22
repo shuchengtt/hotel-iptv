@@ -26,6 +26,7 @@ class MainActivity : ComponentActivity() {
                 credentials = model.iptvApplication.settings.credentials,
                 configState = model.iptvApplication.repository.state,
                 weatherState = model.iptvApplication.weatherRepository.state,
+                vodResumeStore = model.iptvApplication.vodResumeStore,
                 onConnect = model::connect,
                 onRefresh = model::refresh,
                 onChangeServer = model::changeServer,

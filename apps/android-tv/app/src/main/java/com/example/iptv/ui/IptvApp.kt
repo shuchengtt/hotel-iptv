@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +26,7 @@ import androidx.tv.material3.Text
 import com.example.iptv.SessionState
 import com.example.iptv.data.TerminalCredentials
 import com.example.iptv.data.WeatherState
+import com.example.iptv.data.VodResumeStorage
 import com.example.iptv.domain.ConfigState
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.Flow
@@ -36,9 +38,14 @@ object Routes {
     const val HOTEL = "hotel"
     const val ANNOUNCEMENTS = "announcements"
     const val ANNOUNCEMENT_DETAIL = "announcements/{announcementId}"
+    const val VOD = "vod"
+    const val VOD_DETAIL = "vod/{titleId}"
+    const val VOD_PLAYER = "vod/{titleId}/{episodeId}/play"
     const val POST_REGISTRATION_START = WELCOME
-    val all = setOf(SETUP, WELCOME, LIVE, HOTEL, ANNOUNCEMENTS, ANNOUNCEMENT_DETAIL)
+    val all = setOf(SETUP, WELCOME, LIVE, HOTEL, ANNOUNCEMENTS, ANNOUNCEMENT_DETAIL, VOD, VOD_DETAIL, VOD_PLAYER)
     fun announcementDetail(id: String) = "announcements/$id"
+    fun vodDetail(id: String) = "vod/$id"
+    fun vodPlayer(titleId: String, episodeId: String) = "vod/$titleId/$episodeId/play"
 }
 
 @Composable
@@ -47,6 +54,7 @@ fun IptvApp(
     credentials: Flow<TerminalCredentials?>,
     configState: StateFlow<ConfigState>,
     weatherState: StateFlow<WeatherState>,
+    vodResumeStore: VodResumeStorage,
     onConnect: (String) -> Unit,
     onRefresh: () -> Unit,
     onChangeServer: () -> Unit,
@@ -66,6 +74,7 @@ fun IptvApp(
                     state = currentConfig as ConfigState.Ready,
                     credentials = currentCredentials,
                     weatherState = weatherState,
+                    vodResumeStore = vodResumeStore,
                 )
                 currentConfig is ConfigState.Unavailable -> UnavailableScreen(
                     reason = (currentConfig as ConfigState.Unavailable).reason,
@@ -83,8 +92,12 @@ private fun PublishedNavigation(
     state: ConfigState.Ready,
     credentials: TerminalCredentials?,
     weatherState: StateFlow<WeatherState>,
+    vodResumeStore: VodResumeStorage,
 ) {
     val nav = rememberNavController()
+    LaunchedEffect(state.config.version) {
+        vodResumeStore.prune(state.config.vod.flatMap { it.episodes }.map { it.id }.toSet())
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         NavHost(navController = nav, startDestination = Routes.WELCOME) {
             composable(Routes.WELCOME) {
@@ -94,6 +107,7 @@ private fun PublishedNavigation(
                     weatherState = weatherState,
                     onLive = { nav.navigate(Routes.LIVE) },
                     onAnnouncements = { nav.navigate(Routes.ANNOUNCEMENTS) },
+                    onVod = { nav.navigate(Routes.VOD) },
                 )
             }
             composable(Routes.LIVE) { LiveTvScreen(state.config.channels, nav::popBackStack) }
@@ -111,6 +125,33 @@ private fun PublishedNavigation(
                     announcement = state.config.announcements.firstOrNull { it.id == id },
                     onBack = nav::popBackStack,
                 )
+            }
+            composable(Routes.VOD) {
+                VodCatalogScreen(
+                    titles = state.config.vod,
+                    credentials = credentials,
+                    onOpen = { nav.navigate(Routes.vodDetail(it)) },
+                    onBack = nav::popBackStack,
+                )
+            }
+            composable(Routes.VOD_DETAIL) { entry ->
+                val title = state.config.vod.firstOrNull { it.id == entry.arguments?.getString("titleId") }
+                VodDetailScreen(
+                    title = title,
+                    credentials = credentials,
+                    resumeStore = vodResumeStore,
+                    onPlay = { episodeId -> title?.let { nav.navigate(Routes.vodPlayer(it.id, episodeId)) } },
+                    onBack = nav::popBackStack,
+                )
+            }
+            composable(Routes.VOD_PLAYER) { entry ->
+                val title = state.config.vod.firstOrNull { it.id == entry.arguments?.getString("titleId") }
+                val episodeId = entry.arguments?.getString("episodeId")
+                if (title != null && episodeId != null && title.episodes.any { it.id == episodeId }) {
+                    VodPlayerScreen(title, episodeId, vodResumeStore, nav::popBackStack)
+                } else {
+                    StatusScreen("点播内容不存在")
+                }
             }
         }
         if (state.stale) {

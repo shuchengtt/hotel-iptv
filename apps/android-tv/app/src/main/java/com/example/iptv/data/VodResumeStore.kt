@@ -12,6 +12,14 @@ interface VodResumePreferences {
     fun write(value: String, synchronous: Boolean): Boolean
 }
 
+interface VodResumeStorage {
+    fun positionFor(episodeId: String): Long?
+    fun save(episodeId: String, positionMs: Long)
+    fun commit(episodeId: String, positionMs: Long): Boolean
+    fun remove(episodeId: String)
+    fun prune(validEpisodeIds: Set<String>)
+}
+
 private class AndroidVodResumePreferences(
     private val preferences: SharedPreferences,
 ) : VodResumePreferences {
@@ -34,27 +42,27 @@ class VodResumeStore(
     private val preferences: VodResumePreferences,
     private val json: Json = Json { ignoreUnknownKeys = true },
     private val clock: () -> Long = System::currentTimeMillis,
-) {
+) : VodResumeStorage {
     constructor(context: Context) : this(
         AndroidVodResumePreferences(context.getSharedPreferences("vod_resume", Context.MODE_PRIVATE)),
     )
 
     private var values: MutableMap<String, ResumeEntry> = decode(preferences.read())
 
-    fun positionFor(episodeId: String): Long? = values[episodeId]?.positionMs
+    override fun positionFor(episodeId: String): Long? = values[episodeId]?.positionMs
 
-    fun save(episodeId: String, positionMs: Long) {
+    override fun save(episodeId: String, positionMs: Long) {
         update(episodeId, positionMs, synchronous = false)
     }
 
-    fun commit(episodeId: String, positionMs: Long): Boolean =
+    override fun commit(episodeId: String, positionMs: Long): Boolean =
         update(episodeId, positionMs, synchronous = true)
 
-    fun remove(episodeId: String) {
+    override fun remove(episodeId: String) {
         if (values.remove(episodeId) != null) persist(synchronous = false)
     }
 
-    fun prune(validEpisodeIds: Set<String>) {
+    override fun prune(validEpisodeIds: Set<String>) {
         values.keys.retainAll(validEpisodeIds)
         persist(synchronous = false)
     }

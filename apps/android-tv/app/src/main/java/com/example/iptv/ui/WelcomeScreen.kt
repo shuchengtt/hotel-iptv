@@ -106,6 +106,7 @@ fun WelcomeScreen(
     clock: () -> LocalTime = LocalTime::now,
     onLive: () -> Unit,
     onAnnouncements: () -> Unit,
+    onVod: () -> Unit = {},
 ) {
     val hotel = config.hotel
     val weather by weatherState.collectAsStateWithLifecycle()
@@ -120,7 +121,6 @@ fun WelcomeScreen(
         }
     }
     val tileFocusRequesters = remember { List(4) { FocusRequester() } }
-    var showDevelopmentDialog by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         tileFocusRequesters.first().requestFocus()
     }
@@ -248,7 +248,7 @@ fun WelcomeScreen(
                     label = "电影播放",
                     testTag = "home-tile-movie",
                     icon = Icons.Outlined.Movie,
-                    onClick = { showDevelopmentDialog = true },
+                    onClick = onVod,
                     focusRequester = tileFocusRequesters[2],
                     left = tileFocusRequesters[1],
                     right = tileFocusRequesters[3],
@@ -266,9 +266,6 @@ fun WelcomeScreen(
         }
     }
 
-    if (showDevelopmentDialog) {
-        DevelopmentDialog(onDismiss = { showDevelopmentDialog = false })
-    }
 }
 
 @Composable
