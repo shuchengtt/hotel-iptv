@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#101418"
+    android:orientation="vertical"
+    android:padding="38dp">
+
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/movie_playback" android:textColor="#FFFFFFFF"
+        android:textSize="32sp" android:textStyle="bold" />
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="58dp"
+        android:layout_marginTop="18dp" android:orientation="horizontal">
+        <Button android:id="@+id/vod_category_movie" style="@style/VodCategoryButton" android:text="电影" />
+        <Button android:id="@+id/vod_category_series" style="@style/VodCategoryButton" android:text="电视剧" />
+        <Button android:id="@+id/vod_category_variety" style="@style/VodCategoryButton" android:text="综艺" />
+        <Button android:id="@+id/vod_category_animation" style="@style/VodCategoryButton" android:text="动漫" />
+        <Button android:id="@+id/vod_category_short" style="@style/VodCategoryButton" android:text="短剧" />
+    </LinearLayout>
+
+    <HorizontalScrollView android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_marginTop="20dp" android:layout_weight="1" android:fillViewport="true">
+        <LinearLayout android:id="@+id/vod_title_container" android:layout_width="wrap_content"
+            android:layout_height="match_parent" android:gravity="center_vertical"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+
+    <TextView android:id="@+id/vod_empty" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:gravity="center"
+        android:text="@string/vod_empty" android:textColor="#FFB8C0C8" android:textSize="24sp"
+        android:visibility="gone" />
+</LinearLayout>

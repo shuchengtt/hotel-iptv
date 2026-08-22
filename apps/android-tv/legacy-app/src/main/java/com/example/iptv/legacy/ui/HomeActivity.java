@@ -1,7 +1,6 @@
 package com.example.iptv.legacy.ui;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.os.Bundle;
@@ -59,16 +58,7 @@ public final class HomeActivity extends Activity implements LegacySession.Listen
         bindNavigation(R.id.home_hotel, HotelActivity.class);
         bindNavigation(R.id.home_live, LiveTvActivity.class);
         bindNavigation(R.id.home_announcements, AnnouncementListActivity.class);
-        findViewById(R.id.home_movie).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                new AlertDialog.Builder(HomeActivity.this)
-                        .setTitle(R.string.movie_playback)
-                        .setMessage(R.string.feature_in_development)
-                        .setPositiveButton(android.R.string.ok, null)
-                        .show();
-            }
-        });
+        bindNavigation(R.id.home_movie, VodCatalogActivity.class);
     }
 
     @Override
