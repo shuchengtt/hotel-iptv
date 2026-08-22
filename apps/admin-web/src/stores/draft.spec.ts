@@ -6,6 +6,7 @@ import type {
   Asset,
   ChannelDraft,
   HotelDraft,
+  VodTitleDraft,
 } from '@/types/contracts'
 
 const api = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const api = vi.hoisted(() => ({
   listChannels: vi.fn(),
   listAnnouncements: vi.fn(),
   listAssets: vi.fn(),
+  listVodTitles: vi.fn(),
   updateHotel: vi.fn(),
   createChannel: vi.fn(),
   updateChannel: vi.fn(),
@@ -20,6 +22,12 @@ const api = vi.hoisted(() => ({
   createAnnouncement: vi.fn(),
   updateAnnouncement: vi.fn(),
   deleteAnnouncement: vi.fn(),
+  createVodTitle: vi.fn(),
+  updateVodTitle: vi.fn(),
+  deleteVodTitle: vi.fn(),
+  uploadVodEpisode: vi.fn(),
+  updateVodEpisode: vi.fn(),
+  deleteVodEpisode: vi.fn(),
 }))
 
 vi.mock('@/api/admin', () => ({ adminApi: api }))
@@ -76,6 +84,19 @@ const asset: Asset = {
   contentUrl: '/api/v1/admin/assets/content/logo.png',
 }
 
+const vodTitle: VodTitleDraft = {
+  id: 'vod-title-1',
+  title: '演示电影',
+  category: 'movie',
+  coverAssetId: null,
+  introduction: '本地演示内容',
+  sortOrder: 1,
+  enabled: false,
+  episodes: [],
+  createdAt: '2026-08-22T10:00:00+08:00',
+  updatedAt: '2026-08-22T10:00:00+08:00',
+}
+
 describe('draft store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -85,6 +106,7 @@ describe('draft store', () => {
     api.listChannels.mockResolvedValue([structuredClone(channel)])
     api.listAnnouncements.mockResolvedValue([structuredClone(announcement)])
     api.listAssets.mockResolvedValue([structuredClone(asset)])
+    api.listVodTitles.mockResolvedValue([structuredClone(vodTitle)])
   })
 
   it('loads the actual server draft endpoints into one in-memory draft', async () => {
@@ -96,10 +118,38 @@ describe('draft store', () => {
     expect(api.listChannels).toHaveBeenCalledOnce()
     expect(api.listAnnouncements).toHaveBeenCalledOnce()
     expect(api.listAssets).toHaveBeenCalledOnce()
+    expect(api.listVodTitles).toHaveBeenCalledOnce()
     expect(store.hotel?.name).toBe('演示酒店')
     expect(store.channels[0]?.sourceUrl).toContain('token=secret')
     expect(store.announcements[0]?.content).toContain('07:00')
     expect(store.assets[0]?.contentUrl).toContain('logo.png')
+    expect(store.vodTitles[0]?.title).toBe('演示电影')
+    expect(store.dirtySections).toEqual([])
+  })
+
+  it('updates VOD titles and episodes while marking only the VOD section dirty', async () => {
+    const episode = {
+      id: 'episode-1', titleId: vodTitle.id, episodeNumber: 1, name: '第一集',
+      mediaUrl: '/vod-media/episode.mp4', originalFilename: 'episode.mp4',
+      contentType: 'video/mp4', sizeBytes: 1024, durationMs: 60_000,
+      width: 1920, height: 1080, videoCodec: 'h264' as const, audioCodec: 'aac' as const,
+      sortOrder: 1, enabled: true, createdAt: 'now', updatedAt: 'now',
+    }
+    api.updateVodTitle.mockResolvedValue({ ...vodTitle, enabled: true })
+    api.uploadVodEpisode.mockResolvedValue(episode)
+    const store = useDraftStore()
+    await store.loadDraft()
+
+    await store.saveVodTitle(vodTitle.id, { enabled: true })
+    await store.uploadVodEpisode(vodTitle.id, new File(['video'], 'episode.mp4'), {
+      episodeNumber: 1, name: '第一集', sortOrder: 1, enabled: true,
+    })
+
+    expect(store.vodTitles[0]?.enabled).toBe(true)
+    expect(store.vodTitles[0]?.episodes).toEqual([episode])
+    expect(store.dirtySections).toEqual(['vod'])
+    store.markPublished()
+    expect(store.vodTitles[0]?.episodes).toEqual([episode])
     expect(store.dirtySections).toEqual([])
   })
 

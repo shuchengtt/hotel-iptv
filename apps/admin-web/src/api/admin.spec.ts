@@ -52,16 +52,50 @@ const announcementApi = {
   enabled: true,
 }
 
+const vodEpisodeApi = {
+  id: 'episode-1',
+  title_id: 'vod-title-1',
+  episode_number: 1,
+  name: '第一集',
+  media_url: '/vod-media/episode-1.mp4',
+  original_filename: 'episode-1.mp4',
+  content_type: 'video/mp4',
+  size_bytes: 1024,
+  duration_ms: 120_000,
+  width: 1920,
+  height: 1080,
+  video_codec: 'h264',
+  audio_codec: 'aac',
+  sort_order: 10,
+  enabled: true,
+  created_at: '2026-08-22T10:00:00+08:00',
+  updated_at: '2026-08-22T10:00:00+08:00',
+}
+
+const vodTitleApi = {
+  id: 'vod-title-1',
+  title: '演示电影',
+  category: 'movie',
+  cover_asset_id: 'asset-1',
+  introduction: '本地演示内容',
+  sort_order: 1,
+  enabled: true,
+  episodes: [vodEpisodeApi],
+  created_at: '2026-08-22T10:00:00+08:00',
+  updated_at: '2026-08-22T10:00:00+08:00',
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
 })
 
 describe('adminApi 草稿与资源契约', () => {
-  it('聚合加载三个实际草稿端点并转换为 camelCase', async () => {
+  it('聚合加载四个实际草稿端点并转换为 camelCase', async () => {
     httpMock.get
       .mockResolvedValueOnce({ data: hotelApi })
       .mockResolvedValueOnce({ data: [channelApi] })
       .mockResolvedValueOnce({ data: [announcementApi] })
+      .mockResolvedValueOnce({ data: [vodTitleApi] })
 
     const draft = await adminApi.getDraft()
 
@@ -69,6 +103,7 @@ describe('adminApi 草稿与资源契约', () => {
       '/draft/hotel',
       '/draft/channels',
       '/draft/announcements',
+      '/draft/vod/titles',
     ])
     expect(draft.hotel.welcomeMessage).toBe('欢迎入住')
     expect(draft.channels[0]).toMatchObject({
@@ -87,6 +122,65 @@ describe('adminApi 草稿与资源契约', () => {
       sortOrder: 1,
     })
     expect(draft.channels[0]).not.toHaveProperty('source_url')
+    expect(draft.vodTitles[0]?.episodes[0]).toMatchObject({
+      episodeNumber: 1,
+      mediaUrl: '/vod-media/episode-1.mp4',
+      originalFilename: 'episode-1.mp4',
+      sizeBytes: 1024,
+      durationMs: 120_000,
+      videoCodec: 'h264',
+      audioCodec: 'aac',
+    })
+  })
+
+  it('映射点播 CRUD、存储统计和上传进度', async () => {
+    httpMock.get
+      .mockResolvedValueOnce({ data: [vodTitleApi] })
+      .mockResolvedValueOnce({ data: { used_bytes: 4096, episode_count: 2 } })
+    httpMock.post
+      .mockResolvedValueOnce({ data: vodTitleApi })
+      .mockImplementationOnce((_url, _payload, config) => {
+        config.onUploadProgress({ loaded: 50, total: 100 })
+        return Promise.resolve({ data: vodEpisodeApi })
+      })
+    httpMock.patch
+      .mockResolvedValueOnce({ data: vodTitleApi })
+      .mockResolvedValueOnce({ data: vodEpisodeApi })
+    httpMock.delete.mockResolvedValue({ data: undefined })
+    const progress = vi.fn()
+    const file = new File(['video'], 'episode.mp4', { type: 'video/mp4' })
+
+    const listed = await adminApi.listVodTitles()
+    await adminApi.createVodTitle({
+      title: '演示电影', category: 'movie', coverAssetId: null,
+      introduction: '', sortOrder: 1, enabled: false,
+    })
+    await adminApi.updateVodTitle('vod-title-1', { enabled: true })
+    const uploaded = await adminApi.uploadVodEpisode('vod-title-1', file, {
+      episodeNumber: 2, name: '第二集', sortOrder: 20, enabled: true,
+    }, progress)
+    await adminApi.updateVodEpisode('episode-1', { episodeNumber: 3, sortOrder: 30 })
+    await adminApi.deleteVodEpisode('episode-1')
+    await adminApi.deleteVodTitle('vod-title-1')
+    const storage = await adminApi.getVodStorageUsage()
+
+    expect(listed[0]?.coverAssetId).toBe('asset-1')
+    expect(httpMock.post).toHaveBeenNthCalledWith(1, '/draft/vod/titles', {
+      title: '演示电影', category: 'movie', cover_asset_id: null,
+      introduction: '', sort_order: 1, enabled: false,
+    })
+    const postedForm = httpMock.post.mock.calls[1]?.[1] as FormData
+    expect(postedForm.get('file')).toBe(file)
+    expect(postedForm.get('episode_number')).toBe('2')
+    expect(postedForm.get('name')).toBe('第二集')
+    expect(postedForm.get('sort_order')).toBe('20')
+    expect(postedForm.get('enabled')).toBe('true')
+    expect(progress).toHaveBeenCalledWith(50)
+    expect(uploaded.titleId).toBe('vod-title-1')
+    expect(httpMock.patch).toHaveBeenCalledWith('/draft/vod/episodes/episode-1', {
+      episode_number: 3, sort_order: 30,
+    })
+    expect(storage).toEqual({ usedBytes: 4096, episodeCount: 2 })
   })
 
   it('覆盖 hotel、channels、announcements 的 CRUD 与 probe 路径和请求映射', async () => {

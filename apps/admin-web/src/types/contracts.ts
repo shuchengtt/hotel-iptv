@@ -1,6 +1,7 @@
 export type SourceType = 'hls' | 'http_stream' | 'rtsp'
 export type SourceMode = 'unicast' | 'multicast'
-export type DraftSection = 'hotel' | 'channels' | 'announcements'
+export type DraftSection = 'hotel' | 'channels' | 'announcements' | 'vod'
+export type VodCategory = 'movie' | 'tv_series' | 'variety' | 'animation' | 'short_drama'
 
 export interface HotelDraft {
   id: string
@@ -51,10 +52,59 @@ export interface AnnouncementDraft {
 export type AnnouncementCreate = Omit<AnnouncementDraft, 'id'>
 export type AnnouncementPatch = Partial<AnnouncementCreate>
 
+export interface VodEpisodeDraft {
+  id: string
+  titleId: string
+  episodeNumber: number
+  name: string
+  mediaUrl: string
+  originalFilename: string
+  contentType: string
+  sizeBytes: number
+  durationMs: number
+  width: number
+  height: number
+  videoCodec: 'h264'
+  audioCodec: 'aac'
+  sortOrder: number
+  enabled: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface VodTitleDraft {
+  id: string
+  title: string
+  category: VodCategory
+  coverAssetId: string | null
+  introduction: string
+  sortOrder: number
+  enabled: boolean
+  episodes: VodEpisodeDraft[]
+  createdAt: string
+  updatedAt: string
+}
+
+export type VodTitleCreate = Omit<VodTitleDraft, 'id' | 'episodes' | 'createdAt' | 'updatedAt'>
+export type VodTitlePatch = Partial<VodTitleCreate>
+export interface VodEpisodeCreate {
+  episodeNumber: number
+  name: string
+  sortOrder: number
+  enabled: boolean
+}
+export type VodEpisodePatch = Partial<VodEpisodeCreate>
+
+export interface VodStorageUsage {
+  usedBytes: number
+  episodeCount: number
+}
+
 export interface DraftSnapshot {
   hotel: HotelDraft
   channels: ChannelDraft[]
   announcements: AnnouncementDraft[]
+  vodTitles: VodTitleDraft[]
   assets: Asset[]
 }
 
@@ -106,10 +156,34 @@ export interface PublishedAnnouncement {
   sortOrder: number
 }
 
+export interface PublishedVodEpisode {
+  id: string
+  episodeNumber: number
+  name: string
+  storageKey: string
+  durationMs: number
+  width: number
+  height: number
+  videoCodec: 'h264'
+  audioCodec: 'aac'
+  sortOrder: number
+}
+
+export interface PublishedVodTitle {
+  id: string
+  title: string
+  category: VodCategory
+  coverAssetId: string | null
+  introduction: string
+  sortOrder: number
+  episodes: PublishedVodEpisode[]
+}
+
 export interface PublishedPayload {
   hotel: PublishedHotel | null
   channels: PublishedChannel[]
   announcements: PublishedAnnouncement[]
+  vod: PublishedVodTitle[]
 }
 
 export interface PublishedVersion {

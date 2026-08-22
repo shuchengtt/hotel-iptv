@@ -14,6 +14,12 @@ import type {
   DraftSnapshot,
   HotelDraft,
   HotelDraftPatch,
+  VodEpisodeCreate,
+  VodEpisodeDraft,
+  VodEpisodePatch,
+  VodTitleCreate,
+  VodTitleDraft,
+  VodTitlePatch,
 } from '@/types/contracts'
 
 function clone<T>(value: T): T {
@@ -36,6 +42,7 @@ export const useDraftStore = defineStore('draft', () => {
   const hotel = ref<HotelDraft | null>(null)
   const channels = ref<ChannelDraft[]>([])
   const announcements = ref<AnnouncementDraft[]>([])
+  const vodTitles = ref<VodTitleDraft[]>([])
   const assets = ref<Asset[]>([])
   const loading = ref(false)
   const loaded = ref(false)
@@ -52,7 +59,8 @@ export const useDraftStore = defineStore('draft', () => {
     if (!same(hotel.value, serverDraft.hotel)) dirty.add('hotel')
     if (!same(channels.value, serverDraft.channels)) dirty.add('channels')
     if (!same(announcements.value, serverDraft.announcements)) dirty.add('announcements')
-    return (['hotel', 'channels', 'announcements'] as DraftSection[]).filter((item) =>
+    if (!same(vodTitles.value, serverDraft.vodTitles)) dirty.add('vod')
+    return (['hotel', 'channels', 'announcements', 'vod'] as DraftSection[]).filter((item) =>
       dirty.has(item),
     )
   })
@@ -63,6 +71,7 @@ export const useDraftStore = defineStore('draft', () => {
       hotel: hotel.value,
       channels: channels.value,
       announcements: announcements.value,
+      vodTitles: vodTitles.value,
       assets: assets.value,
     })
   }
@@ -72,6 +81,7 @@ export const useDraftStore = defineStore('draft', () => {
     hotel.value = value.hotel
     channels.value = value.channels
     announcements.value = value.announcements
+    vodTitles.value = value.vodTitles
     assets.value = value.assets
   }
 
@@ -82,16 +92,18 @@ export const useDraftStore = defineStore('draft', () => {
     savedDirtySections.value = []
     loadPromise = (async () => {
       try {
-        const [serverHotel, serverChannels, serverAnnouncements, serverAssets] = await Promise.all([
+        const [serverHotel, serverChannels, serverAnnouncements, serverAssets, serverVodTitles] = await Promise.all([
           adminApi.getHotel(),
           adminApi.listChannels(),
           adminApi.listAnnouncements(),
           adminApi.listAssets(),
+          adminApi.listVodTitles(),
         ])
         const draft: DraftSnapshot = {
           hotel: serverHotel,
           channels: serverChannels,
           announcements: serverAnnouncements,
+          vodTitles: serverVodTitles,
           assets: serverAssets,
         }
         serverDraft = clone(draft)
@@ -125,6 +137,15 @@ export const useDraftStore = defineStore('draft', () => {
     const index = announcements.value.findIndex((item) => item.id === announcement.id)
     if (index === -1) announcements.value = [...announcements.value, clone(announcement)]
     else announcements.value[index] = clone(announcement)
+  }
+
+  function upsertVodTitle(title: VodTitleDraft): void {
+    vodTitles.value = upsertById(vodTitles.value, title)
+  }
+
+  function upsertVodEpisode(episode: VodEpisodeDraft): void {
+    const title = vodTitles.value.find((item) => item.id === episode.titleId)
+    if (title !== undefined) title.episodes = upsertById(title.episodes, episode)
   }
 
   async function saveHotel(patch: HotelDraftPatch): Promise<HotelDraft> {
@@ -194,6 +215,74 @@ export const useDraftStore = defineStore('draft', () => {
     markSaved('announcements')
   }
 
+  async function createVodTitle(value: VodTitleCreate): Promise<VodTitleDraft> {
+    const saved = await adminApi.createVodTitle(value)
+    upsertVodTitle(saved)
+    if (serverDraft !== null) serverDraft.vodTitles = upsertById(serverDraft.vodTitles, saved)
+    markSaved('vod')
+    return saved
+  }
+
+  async function saveVodTitle(titleId: string, patch: VodTitlePatch): Promise<VodTitleDraft> {
+    const saved = await adminApi.updateVodTitle(titleId, patch)
+    upsertVodTitle(saved)
+    if (serverDraft !== null) serverDraft.vodTitles = upsertById(serverDraft.vodTitles, saved)
+    markSaved('vod')
+    return saved
+  }
+
+  async function deleteVodTitle(titleId: string): Promise<void> {
+    await adminApi.deleteVodTitle(titleId)
+    vodTitles.value = vodTitles.value.filter((item) => item.id !== titleId)
+    if (serverDraft !== null) {
+      serverDraft.vodTitles = serverDraft.vodTitles.filter((item) => item.id !== titleId)
+    }
+    markSaved('vod')
+  }
+
+  async function uploadVodEpisode(
+    titleId: string,
+    file: File,
+    value: VodEpisodeCreate,
+    onProgress?: (percent: number) => void,
+  ): Promise<VodEpisodeDraft> {
+    const saved = await adminApi.uploadVodEpisode(titleId, file, value, onProgress)
+    upsertVodEpisode(saved)
+    if (serverDraft !== null) {
+      const title = serverDraft.vodTitles.find((item) => item.id === titleId)
+      if (title !== undefined) title.episodes = upsertById(title.episodes, saved)
+    }
+    markSaved('vod')
+    return saved
+  }
+
+  async function saveVodEpisode(
+    episodeId: string,
+    patch: VodEpisodePatch,
+  ): Promise<VodEpisodeDraft> {
+    const saved = await adminApi.updateVodEpisode(episodeId, patch)
+    upsertVodEpisode(saved)
+    if (serverDraft !== null) {
+      const title = serverDraft.vodTitles.find((item) => item.id === saved.titleId)
+      if (title !== undefined) title.episodes = upsertById(title.episodes, saved)
+    }
+    markSaved('vod')
+    return saved
+  }
+
+  async function deleteVodEpisode(episodeId: string): Promise<void> {
+    await adminApi.deleteVodEpisode(episodeId)
+    for (const title of vodTitles.value) {
+      title.episodes = title.episodes.filter((item) => item.id !== episodeId)
+    }
+    if (serverDraft !== null) {
+      for (const title of serverDraft.vodTitles) {
+        title.episodes = title.episodes.filter((item) => item.id !== episodeId)
+      }
+    }
+    markSaved('vod')
+  }
+
   function resetToServerDraft(): void {
     if (serverDraft !== null) applyDraft(serverDraft)
   }
@@ -209,6 +298,7 @@ export const useDraftStore = defineStore('draft', () => {
     hotel,
     channels,
     announcements,
+    vodTitles,
     assets,
     loading,
     loaded,
@@ -219,6 +309,7 @@ export const useDraftStore = defineStore('draft', () => {
     editHotel,
     upsertChannel,
     upsertAnnouncement,
+    upsertVodTitle,
     saveHotel,
     createChannel,
     saveChannel,
@@ -226,6 +317,12 @@ export const useDraftStore = defineStore('draft', () => {
     createAnnouncement,
     saveAnnouncement,
     deleteAnnouncement,
+    createVodTitle,
+    saveVodTitle,
+    deleteVodTitle,
+    uploadVodEpisode,
+    saveVodEpisode,
+    deleteVodEpisode,
     resetToServerDraft,
     markPublished,
     updateHotel: editHotel,

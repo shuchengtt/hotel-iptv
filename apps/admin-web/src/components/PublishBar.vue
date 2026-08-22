@@ -13,7 +13,12 @@ const currentVersion = ref<number | null>(null)
 const publishedVersion = ref<number | null>(null)
 const errorMessage = ref('')
 
-const labels = { hotel: '酒店信息', channels: '频道配置', announcements: '公告内容' } as const
+const labels = {
+  hotel: '酒店信息',
+  channels: '频道配置',
+  announcements: '公告内容',
+  vod: '本地资源',
+} as const
 const dirtyLabels = computed(() => draftStore.dirtySections.map((section) => labels[section]))
 
 async function loadCurrent(): Promise<void> {
