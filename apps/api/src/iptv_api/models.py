@@ -2,7 +2,19 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Identity, Integer, String, Text, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -128,6 +140,59 @@ class DraftAnnouncement(Timestamped, Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class VodTitle(Timestamped, Base):
+    __tablename__ = "vod_titles"
+    __table_args__ = (
+        CheckConstraint(
+            "category IN ('movie', 'tv_series', 'variety', 'animation', 'short_drama')",
+            name="ck_vod_titles_category",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    cover_asset_id: Mapped[UUID | None] = mapped_column(ForeignKey("assets.id"))
+    introduction: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class VodEpisode(Timestamped, Base):
+    __tablename__ = "vod_episodes"
+    __table_args__ = (
+        CheckConstraint(
+            "episode_number > 0", name="ck_vod_episodes_number_positive"
+        ),
+        CheckConstraint("size_bytes > 0", name="ck_vod_episodes_size_positive"),
+        CheckConstraint("duration_ms > 0", name="ck_vod_episodes_duration_positive"),
+        CheckConstraint(
+            "width > 0 AND height > 0", name="ck_vod_episodes_dimensions_positive"
+        ),
+        UniqueConstraint(
+            "title_id", "episode_number", name="uq_vod_episodes_title_number"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    title_id: Mapped[UUID] = mapped_column(
+        ForeignKey("vod_titles.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    episode_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    duration_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    width: Mapped[int] = mapped_column(Integer, nullable=False)
+    height: Mapped[int] = mapped_column(Integer, nullable=False)
+    video_codec: Mapped[str] = mapped_column(String(32), nullable=False)
+    audio_codec: Mapped[str] = mapped_column(String(32), nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
