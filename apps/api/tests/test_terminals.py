@@ -193,6 +193,30 @@ async def published_terminal_config(
                     "source_url": "https://must-not-leak/announcement",
                 }
             ],
+            "vod": [
+                {
+                    "id": str(uuid4()),
+                    "title": "本地电影",
+                    "category": "movie",
+                    "cover_asset_id": str(asset.id),
+                    "introduction": "本地演示影片",
+                    "sort_order": 1,
+                    "episodes": [
+                        {
+                            "id": str(uuid4()),
+                            "episode_number": 1,
+                            "name": "正片",
+                            "storage_key": f"{uuid4()}.mp4",
+                            "duration_ms": 90_000,
+                            "width": 1920,
+                            "height": 1080,
+                            "video_codec": "h264",
+                            "audio_codec": "aac",
+                            "sort_order": 1,
+                        }
+                    ],
+                }
+            ],
         },
         private_source_payload_encrypted={
             "channels": [{"source_url_encrypted": "encrypted-secret"}]
@@ -474,6 +498,11 @@ async def test_config_projects_only_public_fields_and_supports_etag_cache(
     )
     assert payload["channels"][0]["logo_url"] == payload["hotel"]["logo_url"]
     assert payload["announcements"][0]["title"] == "停水通知"
+    assert payload["vod"][0]["cover_url"] == payload["hotel"]["logo_url"]
+    assert payload["vod"][0]["episodes"][0]["media_url"].startswith(
+        "http://hotel.local:8080/vod-media/"
+    )
+    assert "storage_key" not in payload["vod"][0]["episodes"][0]
     assert "server_time" in payload
     serialized = json.dumps(payload, ensure_ascii=False)
     assert "source_url" not in serialized
@@ -495,6 +524,29 @@ async def test_config_projects_only_public_fields_and_supports_etag_cache(
         "version": version.version,
         "etag": f'W/"iptv-config-{version.version}"',
     }
+
+
+@pytest.mark.asyncio
+async def test_terminal_projection_treats_legacy_payload_without_vod_as_empty(
+    db_session: AsyncSession,
+) -> None:
+    version = PublishedVersion(
+        public_payload={"hotel": None, "channels": [], "announcements": []},
+        private_source_payload_encrypted={"channels": []},
+    )
+    db_session.add(version)
+    await db_session.flush()
+
+    payload = await terminal_config.project_terminal_configuration(
+        db_session,
+        version,
+        api_base_url="http://hotel.local:8080",
+        request_host="hotel.local",
+        settings=Settings(),
+    )
+
+    assert payload["vod"] == []
+    await db_session.rollback()
 
 
 @pytest.mark.asyncio

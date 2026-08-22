@@ -3,6 +3,7 @@ import hmac
 import secrets
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import quote
 from uuid import UUID
 
@@ -17,6 +18,7 @@ from iptv_api.models import (
     PublishedVersion,
     Terminal,
 )
+from iptv_api.services.vod_media import VodMediaError, safe_vod_media_path
 
 
 TERMINAL_ONLINE_SECONDS = 90
@@ -117,7 +119,8 @@ async def project_terminal_configuration(
     hotel = payload.get("hotel")
     channels = _mapping_list(payload.get("channels"))
     announcements = _mapping_list(payload.get("announcements"))
-    asset_ids = _asset_ids(hotel, channels)
+    vod = _mapping_list(payload.get("vod"))
+    asset_ids = _asset_ids(hotel, channels, vod)
     assets = {}
     if asset_ids:
         rows = (await session.scalars(select(Asset).where(Asset.id.in_(asset_ids)))).all()
@@ -147,6 +150,10 @@ async def project_terminal_configuration(
             for channel in channels
         ],
         "announcements": [_project_announcement(item) for item in announcements],
+        "vod": [
+            _project_vod_title(item, assets, api_base_url, settings.vod_dir)
+            for item in vod
+        ],
     }
 
 
@@ -230,7 +237,9 @@ def _mapping_list(value: object) -> list[Mapping[str, object]]:
 
 
 def _asset_ids(
-    hotel: object, channels: list[Mapping[str, object]]
+    hotel: object,
+    channels: list[Mapping[str, object]],
+    vod: list[Mapping[str, object]],
 ) -> set[UUID]:
     values: list[object] = []
     if isinstance(hotel, Mapping):
@@ -239,6 +248,7 @@ def _asset_ids(
         if isinstance(gallery, list):
             values.extend(gallery)
     values.extend(channel.get("logo_asset_id") for channel in channels)
+    values.extend(title.get("cover_asset_id") for title in vod)
     result: set[UUID] = set()
     for value in values:
         if not isinstance(value, str):
@@ -317,6 +327,62 @@ def _project_announcement(value: Mapping[str, object]) -> dict[str, object]:
         "content": _text(value.get("content")),
         "starts_at": _text(value.get("starts_at")),
         "ends_at": _text(value.get("ends_at")),
+        "sort_order": (
+            value.get("sort_order") if isinstance(value.get("sort_order"), int) else 0
+        ),
+    }
+
+
+def _project_vod_title(
+    value: Mapping[str, object],
+    assets: Mapping[str, str],
+    api_base_url: str,
+    vod_dir: Path,
+) -> dict[str, object]:
+    episodes = _mapping_list(value.get("episodes"))
+    return {
+        "id": _text(value.get("id")),
+        "title": _text(value.get("title")),
+        "category": _text(value.get("category")),
+        "cover_url": _asset_url(value.get("cover_asset_id"), assets, api_base_url),
+        "introduction": _text(value.get("introduction")),
+        "sort_order": (
+            value.get("sort_order") if isinstance(value.get("sort_order"), int) else 0
+        ),
+        "episodes": [
+            _project_vod_episode(episode, api_base_url, vod_dir)
+            for episode in episodes
+        ],
+    }
+
+
+def _project_vod_episode(
+    value: Mapping[str, object], api_base_url: str, vod_dir: Path
+) -> dict[str, object]:
+    storage_key = _text(value.get("storage_key"))
+    try:
+        safe_vod_media_path(vod_dir, storage_key)
+    except VodMediaError as exc:
+        raise TerminalConfigurationUnavailable("发布配置中的点播文件路径无效") from exc
+    return {
+        "id": _text(value.get("id")),
+        "episode_number": (
+            value.get("episode_number")
+            if isinstance(value.get("episode_number"), int)
+            else 0
+        ),
+        "name": _text(value.get("name")),
+        "media_url": (
+            f"{api_base_url.rstrip('/')}/vod-media/"
+            f"{quote(storage_key, safe='')}"
+        ),
+        "duration_ms": (
+            value.get("duration_ms") if isinstance(value.get("duration_ms"), int) else 0
+        ),
+        "width": value.get("width") if isinstance(value.get("width"), int) else 0,
+        "height": value.get("height") if isinstance(value.get("height"), int) else 0,
+        "video_codec": _text(value.get("video_codec")),
+        "audio_codec": _text(value.get("audio_codec")),
         "sort_order": (
             value.get("sort_order") if isinstance(value.get("sort_order"), int) else 0
         ),
