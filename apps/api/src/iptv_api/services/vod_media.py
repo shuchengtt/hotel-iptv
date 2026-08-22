@@ -71,6 +71,21 @@ class SubprocessVodProbeRunner:
         return value
 
 
+class VodStorage:
+    def __init__(self, vod_dir: Path) -> None:
+        self.vod_dir = vod_dir
+
+    def store(
+        self, source: BinaryIO, original_filename: str, content_type: str
+    ) -> StoredVodMedia:
+        return store_vod_upload(
+            source, original_filename, content_type, self.vod_dir
+        )
+
+    def delete(self, storage_key: str) -> None:
+        delete_vod_media(self.vod_dir, storage_key)
+
+
 def store_vod_upload(
     source: BinaryIO,
     original_filename: str,
