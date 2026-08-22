@@ -11,9 +11,17 @@ public final class PublishedConfig {
     private final HotelContent hotel;
     private final List<Channel> channels;
     private final List<Announcement> announcements;
+    private final List<VodTitle> vod;
 
     public PublishedConfig(long version, String etag, String serverTime, HotelContent hotel,
                            List<Channel> channels, List<Announcement> announcements) {
+        this(version, etag, serverTime, hotel, channels, announcements,
+                Collections.<VodTitle>emptyList());
+    }
+
+    public PublishedConfig(long version, String etag, String serverTime, HotelContent hotel,
+                           List<Channel> channels, List<Announcement> announcements,
+                           List<VodTitle> vod) {
         this.version = version;
         this.etag = etag;
         this.serverTime = serverTime;
@@ -21,6 +29,7 @@ public final class PublishedConfig {
         this.channels = Collections.unmodifiableList(new ArrayList<Channel>(channels));
         this.announcements = Collections.unmodifiableList(
                 new ArrayList<Announcement>(announcements));
+        this.vod = Collections.unmodifiableList(new ArrayList<VodTitle>(vod));
     }
 
     public long getVersion() { return version; }
@@ -29,4 +38,5 @@ public final class PublishedConfig {
     public HotelContent getHotel() { return hotel; }
     public List<Channel> getChannels() { return channels; }
     public List<Announcement> getAnnouncements() { return announcements; }
+    public List<VodTitle> getVod() { return vod; }
 }
