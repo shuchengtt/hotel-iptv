@@ -1,6 +1,8 @@
 package com.example.iptv.data
 
 import com.example.iptv.domain.ConfigState
+import com.example.iptv.domain.PublishedConfig
+import com.example.iptv.domain.validate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.serialization.json.Json
 
 class ConfigRepositoryTest {
     @Test
@@ -85,6 +88,37 @@ class ConfigRepositoryTest {
 
         assertEquals(7L, (fixture.repository.state.value as ConfigState.Ready).config.version)
         assertEquals(0, cache.replaceCount)
+    }
+
+    @Test
+    fun `configuration decodes all VOD categories and defaults missing catalog to empty`() {
+        val json = Json { ignoreUnknownKeys = true }
+        val decoded = json.decodeFromString<PublishedConfig>(vodConfigJson()).validate()
+        assertEquals(listOf("movie", "tv_series", "variety", "animation", "short_drama"), decoded.vod.map { it.category })
+        assertEquals("https://iptv.local/vod-media/movie.mp4", decoded.vod.first().episodes.first().mediaUrl)
+
+        val withoutVod = json.decodeFromString<PublishedConfig>(configJson(1)).validate()
+        assertTrue(withoutVod.vod.isEmpty())
+    }
+
+    @Test
+    fun `configuration rejects invalid VOD catalogs`() {
+        val json = Json { ignoreUnknownKeys = true }
+        val valid = vodConfigJson()
+        val invalid = listOf(
+            valid.replace("\"title-2\"", "\"title-1\""),
+            valid.replace("\"episode-2\"", "\"episode-1\""),
+            valid.replace("https://iptv.local/vod-media/series.mp4", "rtsp://iptv.local/series"),
+            valid.replace("\"episode_number\":2", "\"episode_number\":0"),
+            valid.replace(
+                Regex("\"episodes\":\\[\\{\"id\":\"episode-2\".*?}]", RegexOption.DOT_MATCHES_ALL),
+                "\"episodes\":[]",
+            ),
+        )
+        invalid.forEachIndexed { index, payload ->
+            val result = runCatching { json.decodeFromString<PublishedConfig>(payload).validate() }
+            assertTrue("payload $index should be rejected", result.isFailure)
+        }
     }
 
     private fun fixture(cache: FakeCache = FakeCache()): Fixture {
@@ -186,5 +220,22 @@ private fun configJson(version: Long) = """
         "rtsp_url": "rtsp://192.168.1.10:8554/cctv-1"
       }],
       "announcements": []
+    }
+""".trimIndent()
+
+private fun vodConfigJson() = """
+    {
+      "version": 1,
+      "etag": "W/\"iptv-config-1\"",
+      "server_time": "2026-08-22T12:00:00Z",
+      "channels": [],
+      "announcements": [],
+      "vod": [
+        {"id":"title-1","title":"电影","category":"movie","cover_url":null,"introduction":"","sort_order":1,"episodes":[{"id":"episode-1","episode_number":1,"name":"正片","media_url":"https://iptv.local/vod-media/movie.mp4","duration_ms":180000,"width":1920,"height":1080,"video_codec":"h264","audio_codec":"aac","sort_order":1}]},
+        {"id":"title-2","title":"电视剧","category":"tv_series","cover_url":null,"introduction":"","sort_order":2,"episodes":[{"id":"episode-2","episode_number":2,"name":"第二集","media_url":"https://iptv.local/vod-media/series.mp4","duration_ms":180000,"width":1920,"height":1080,"video_codec":"h264","audio_codec":"aac","sort_order":2}]},
+        {"id":"title-3","title":"综艺","category":"variety","cover_url":null,"introduction":"","sort_order":3,"episodes":[{"id":"episode-3","episode_number":1,"name":"正片","media_url":"https://iptv.local/vod-media/variety.mp4","duration_ms":180000,"width":1920,"height":1080,"video_codec":"h264","audio_codec":"aac","sort_order":3}]},
+        {"id":"title-4","title":"动漫","category":"animation","cover_url":null,"introduction":"","sort_order":4,"episodes":[{"id":"episode-4","episode_number":1,"name":"正片","media_url":"https://iptv.local/vod-media/animation.mp4","duration_ms":180000,"width":1920,"height":1080,"video_codec":"h264","audio_codec":"aac","sort_order":4}]},
+        {"id":"title-5","title":"短剧","category":"short_drama","cover_url":null,"introduction":"","sort_order":5,"episodes":[{"id":"episode-5","episode_number":1,"name":"正片","media_url":"https://iptv.local/vod-media/short.mp4","duration_ms":180000,"width":1920,"height":1080,"video_codec":"h264","audio_codec":"aac","sort_order":5}]}
+      ]
     }
 """.trimIndent()
