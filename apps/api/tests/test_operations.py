@@ -56,10 +56,10 @@ def test_api_has_external_egress_without_exposing_postgres() -> None:
     assert "  egress:" in network_definitions
 
 
-def test_hls_preview_is_continuously_remuxed_for_immediate_reopen() -> None:
+def test_hls_preview_uses_on_demand_remux_to_limit_resource_usage() -> None:
     root = workspace_root()
     config = (root / "infra/mediamtx/mediamtx.yml").read_text(encoding="utf-8")
-    assert "hlsAlwaysRemux: true" in config
+    assert "hlsAlwaysRemux: false" in config
     assert "hlsVariant: fmp4" in config
 
 
