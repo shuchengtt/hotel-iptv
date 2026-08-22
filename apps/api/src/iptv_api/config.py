@@ -15,3 +15,4 @@ class Settings(BaseSettings):
     public_hls_port: int = 8888
     mediamtx_api_url: str = "http://mediamtx:9997"
     assets_dir: Path = Path("/data/assets")
+    vod_dir: Path = Path("/data/vod")
