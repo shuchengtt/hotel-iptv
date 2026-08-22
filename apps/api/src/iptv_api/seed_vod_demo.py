@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import http.client
 import json
+import re
 import shutil
+import urllib.error
 import urllib.request
 import zipfile
 from collections.abc import Callable, Sequence
@@ -21,6 +24,14 @@ from iptv_api.services.vod_media import VOD_MAX_BYTES, StoredVodMedia, VodStorag
 
 
 DOWNLOAD_MAX_BYTES = VOD_MAX_BYTES + 512 * 1024 * 1024
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -120,32 +131,82 @@ class VodStorageProtocol(Protocol):
     def delete(self, storage_key: str) -> None: ...
 
 
-def download_file(url: str, destination: Path, *, max_bytes: int = DOWNLOAD_MAX_BYTES) -> str:
+def _content_range_total(value: str | None, expected_start: int) -> int | None:
+    if not value:
+        return None
+    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", value.strip())
+    if match is None or int(match.group(1)) != expected_start:
+        return None
+    return int(match.group(3))
+
+
+def download_file(
+    url: str,
+    destination: Path,
+    *,
+    max_bytes: int = DOWNLOAD_MAX_BYTES,
+    max_attempts: int = 5,
+) -> str:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256()
-    size = 0
-    request = urllib.request.Request(url, headers={"User-Agent": "hotel-iptv-demo-seed/1.0"})
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response, destination.open("wb") as output:
-            declared = response.headers.get("Content-Length")
-            if declared is not None and int(declared) > max_bytes:
-                raise ValueError("演示视频下载超过大小限制")
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > max_bytes:
+    last_error: Exception | None = None
+    for attempt in range(max_attempts):
+        offset = destination.stat().st_size if destination.is_file() else 0
+        headers = {"User-Agent": "hotel-iptv-demo-seed/1.0"}
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                resumed = offset > 0 and response.status == 206
+                if resumed:
+                    expected_total = _content_range_total(
+                        response.headers.get("Content-Range"), offset
+                    )
+                    if expected_total is None:
+                        raise ValueError("演示视频断点响应无效")
+                    mode = "ab"
+                    size = offset
+                else:
+                    declared = response.headers.get("Content-Length")
+                    expected_total = int(declared) if declared is not None else None
+                    mode = "wb"
+                    size = 0
+                if expected_total is not None and expected_total > max_bytes:
                     raise ValueError("演示视频下载超过大小限制")
-                output.write(chunk)
-                digest.update(chunk)
-    except Exception:
-        destination.unlink(missing_ok=True)
-        raise
-    if size == 0:
-        destination.unlink(missing_ok=True)
-        raise ValueError("演示视频下载为空")
-    return digest.hexdigest()
+                with destination.open(mode) as output:
+                    while True:
+                        try:
+                            chunk = response.read(1024 * 1024)
+                        except http.client.IncompleteRead as error:
+                            chunk = error.partial
+                            if chunk:
+                                size += len(chunk)
+                                output.write(chunk)
+                            raise OSError("演示视频响应提前结束") from error
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > max_bytes:
+                            raise ValueError("演示视频下载超过大小限制")
+                        output.write(chunk)
+            if size == 0:
+                raise ValueError("演示视频下载为空")
+            if expected_total is not None and size != expected_total:
+                raise OSError(f"演示视频下载不完整: {size}/{expected_total}")
+            return _sha256_file(destination)
+        except urllib.error.HTTPError as error:
+            if error.code == 416 and offset > 0:
+                return _sha256_file(destination)
+            last_error = error
+        except ValueError:
+            destination.unlink(missing_ok=True)
+            raise
+        except Exception as error:
+            last_error = error
+        if attempt + 1 == max_attempts:
+            destination.unlink(missing_ok=True)
+            raise RuntimeError("演示视频下载重试后仍失败") from last_error
+    raise AssertionError("unreachable")
 
 
 def extract_single_mp4(archive: Path, destination: Path) -> Path:
@@ -260,7 +321,7 @@ async def seed_demo_assets(
             await session.refresh(episode)
             stored_path = vod_dir / "media" / stored.storage_key
             stored_digest = (
-                hashlib.sha256(stored_path.read_bytes()).hexdigest()
+                _sha256_file(stored_path)
                 if stored_path.is_file()
                 else None
             )

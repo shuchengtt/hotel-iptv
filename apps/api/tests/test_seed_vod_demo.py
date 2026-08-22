@@ -1,7 +1,7 @@
 import hashlib
 import threading
 import zipfile
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
@@ -65,6 +65,49 @@ def test_download_and_safe_single_mp4_extraction(tmp_path: Path) -> None:
         value.writestr("../video.mp4", payload)
     with pytest.raises(ValueError, match="路径"):
         extract_single_mp4(unsafe, tmp_path / "unsafe-extract")
+
+
+def test_download_resumes_after_a_truncated_response(tmp_path: Path) -> None:
+    payload = b"0123456789" * 100
+    requests: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            range_header = self.headers.get("Range")
+            requests.append(range_header)
+            if range_header is None:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload[:400])
+                self.close_connection = True
+                return
+            assert range_header == "bytes=400-"
+            remaining = payload[400:]
+            self.send_response(206)
+            self.send_header("Content-Length", str(len(remaining)))
+            self.send_header("Content-Range", f"bytes 400-{len(payload) - 1}/{len(payload)}")
+            self.end_headers()
+            self.wfile.write(remaining)
+
+        def log_message(self, _format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        target = tmp_path / "resumed.mp4"
+        digest = download_file(
+            f"http://127.0.0.1:{server.server_port}/video.mp4", target, max_bytes=2048
+        )
+    finally:
+        server.shutdown()
+        thread.join()
+
+    assert requests == [None, "bytes=400-"]
+    assert target.read_bytes() == payload
+    assert digest == hashlib.sha256(payload).hexdigest()
 
 
 @pytest.mark.asyncio
