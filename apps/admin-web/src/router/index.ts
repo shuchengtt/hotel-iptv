@@ -16,11 +16,13 @@ import PublishHistoryView from '@/views/PublishHistoryView.vue'
 import DashboardView from '@/views/DashboardView.vue'
 import TerminalsView from '@/views/TerminalsView.vue'
 import AccountView from '@/views/AccountView.vue'
+import VodView from '@/views/VodView.vue'
 
 const protectedPages = [
   { path: 'dashboard', name: 'dashboard', title: '运行概览' },
   { path: 'hotel', name: 'hotel', title: '酒店信息' },
   { path: 'channels', name: 'channels', title: '频道管理' },
+  { path: 'vod', name: 'vod', title: '本地资源' },
   { path: 'announcements', name: 'announcements', title: '公告管理' },
   { path: 'terminals', name: 'terminals', title: '终端管理' },
   { path: 'publish-history', name: 'publish-history', title: '发布记录' },
@@ -31,6 +33,7 @@ const pageComponents = {
   dashboard: DashboardView,
   hotel: HotelView,
   channels: ChannelsView,
+  vod: VodView,
   announcements: AnnouncementsView,
   'publish-history': PublishHistoryView,
   terminals: TerminalsView,

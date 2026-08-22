@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   listChannels: vi.fn(),
   listAnnouncements: vi.fn(),
   listAssets: vi.fn(),
+  listVodTitles: vi.fn(),
   listRuntimeStreams: vi.fn(),
   updateChannel: vi.fn(),
   deleteChannel: vi.fn(),
@@ -74,6 +75,7 @@ describe('ChannelsView', () => {
     api.listChannels.mockResolvedValue(structuredClone(channels))
     api.listAnnouncements.mockResolvedValue([])
     api.listAssets.mockResolvedValue([])
+    api.listVodTitles.mockResolvedValue([])
     api.listRuntimeStreams.mockResolvedValue([
       { channelId: 'channel-1', number: 1, name: 'CCTV-1', mediaPath: '/live/cctv-1', state: 'running', retryCount: 0, lastError: null, lastStartedAt: 'now', pathReady: true, publishers: 1, readers: 12 },
     ])

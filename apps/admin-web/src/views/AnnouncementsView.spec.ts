@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
-  getHotel: vi.fn(), listChannels: vi.fn(), listAnnouncements: vi.fn(), listAssets: vi.fn(),
+  getHotel: vi.fn(), listChannels: vi.fn(), listAnnouncements: vi.fn(), listAssets: vi.fn(), listVodTitles: vi.fn(),
   createAnnouncement: vi.fn(), updateAnnouncement: vi.fn(), deleteAnnouncement: vi.fn(),
 }))
 vi.mock('@/api/admin', () => ({ adminApi: api }))
@@ -33,6 +33,7 @@ describe('AnnouncementsView', () => {
     api.listChannels.mockResolvedValue([])
     api.listAnnouncements.mockResolvedValue(structuredClone(announcements))
     api.listAssets.mockResolvedValue([])
+    api.listVodTitles.mockResolvedValue([])
     api.createAnnouncement.mockImplementation(async (value) => ({ ...value, id: 'created' }))
     api.updateAnnouncement.mockImplementation(async (id, value) => ({ ...announcements.find((item) => item.id === id), ...value }))
     api.deleteAnnouncement.mockResolvedValue(undefined)
