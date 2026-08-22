@@ -59,6 +59,25 @@ pwsh .\scripts\dev.ps1
 `apps/android-tv` 是独立 Kotlin/Compose 工程，**不在 Docker 内运行**。需用 Android Studio 构建安装 APK 到机顶盒，
 机顶盒通过 RTSP `8554` 连接服务器。自动注册 + Room 缓存最近完整配置（断网可用）。
 
+## 本地点播资源
+- API 将点播文件保存在 Docker 命名卷 `vod_data` 的 `/data/vod/media`，Nginx 以只读方式通过
+  `/vod-media/` 分发并支持 HTTP Range。不要直接修改卷中的 UUID 文件名。
+- 单集仅接受不超过 4 GB 的 MP4，视频编码必须为 H.264，音频编码必须包含 AAC。系统只校验和转封装，
+  不执行视频转码。
+- 导入五类 Blender 开放电影演示数据：
+  ```powershell
+  docker compose exec api python -m iptv_api.seed_vod_demo
+  ```
+  命令可重复执行，不会创建同名同分类的重复节目，也不会自动发布。来源与署名见
+  `docs/demo-vod-sources.md`。
+- 登录管理端后进入“本地资源”，可维护节目、封面、分集、启停状态并查看卷内已用容量。所有改动必须
+  点击统一发布后，Android TV 才会使用新目录。
+- 删除已发布资源的顺序是：先停用节目/分集，统一发布，再删除。直接删除当前发布版本引用的资源会返回
+  `409`，防止电视端正在播放的文件被移除。
+- 验证本地文件和 Range：`pwsh .\scripts\verify-vod.ps1`。
+- 现代版 APK：`apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`；Android 4.4 兼容版：
+  `apps/android-tv/legacy-app/build/outputs/apk/debug/legacy-app-debug.apk`。
+
 ## 端口速查
 | 端口 | 服务 | 说明 |
 |------|------|------|
