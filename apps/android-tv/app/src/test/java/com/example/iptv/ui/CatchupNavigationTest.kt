@@ -15,6 +15,14 @@ class CatchupNavigationTest {
     }
 
     @Test
+    fun `live actions keep deterministic focus and cycle without channel navigation`() {
+        assertEquals(0, initialLiveActionFocus())
+        assertEquals(1, nextLiveActionFocus(0, 1, liveActionLabels.size))
+        assertEquals(2, nextLiveActionFocus(0, -1, liveActionLabels.size))
+        assertEquals(0, nextLiveActionFocus(2, 1, liveActionLabels.size))
+    }
+
+    @Test
     fun `opening catchup releases live player before navigation`() {
         val events = mutableListOf<String>()
 
@@ -40,5 +48,18 @@ class CatchupNavigationTest {
         assertTrue(catchupControlLayoutFits(1280, 720))
         assertTrue(catchupControlLayoutFits(1920, 1080))
         assertFalse(catchupControlLayoutFits(960, 540))
+    }
+
+    @Test
+    fun `catchup selector labels Shanghai days and keeps unavailable minutes disabled`() {
+        val today = Instant.parse("2026-08-24T00:30:00Z")
+        val yesterday = Instant.parse("2026-08-23T15:30:00Z")
+        val available = setOf(today.truncatedTo(java.time.temporal.ChronoUnit.MINUTES))
+        val options = catchupMinuteOptions(today, available)
+
+        assertEquals("今天", catchupDateLabel(today, today))
+        assertEquals("昨天", catchupDateLabel(yesterday, today))
+        assertTrue(options.first { it.time == today.truncatedTo(java.time.temporal.ChronoUnit.MINUTES) }.enabled)
+        assertFalse(options.first { it.time == today.truncatedTo(java.time.temporal.ChronoUnit.MINUTES).plusSeconds(60) }.enabled)
     }
 }

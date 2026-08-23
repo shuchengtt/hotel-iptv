@@ -130,6 +130,8 @@ class CatchupPlayerController(
     val state: StateFlow<CatchupPlayerState> = mutableState.asStateFlow()
     private val mutableActivePlayer = MutableStateFlow<Player?>(null)
     val activePlayer: StateFlow<Player?> = mutableActivePlayer.asStateFlow()
+    private val mutableDisplayTime = MutableStateFlow<Instant?>(null)
+    val displayTime: StateFlow<Instant?> = mutableDisplayTime.asStateFlow()
     private val engine = engineFactory.create()
     private var requestJob: Job? = null
     private var requestVersion = 0L
@@ -146,6 +148,7 @@ class CatchupPlayerController(
                         status = CatchupPlaybackStatus.PLAYING,
                         errorMessage = null,
                     )
+                    updateDisplayTime(playbackTime())
                 }
             }
 
@@ -167,6 +170,7 @@ class CatchupPlayerController(
     fun togglePlayPause() {
         if (released) return
         if (engine.isPlaying) {
+            updateDisplayTime(playbackTime())
             engine.pause()
             mutableState.value = mutableState.value.copy(status = CatchupPlaybackStatus.PAUSED)
         } else {
@@ -181,16 +185,22 @@ class CatchupPlayerController(
         val ranges = current.availability?.ranges ?: return
         when (val result = CatchupTimeline.seek(position, seconds, ranges)) {
             is CatchupSeekResult.Position -> loadManifest(result.time)
-            is CatchupSeekResult.Gap -> mutableState.value = current.copy(
-                playbackTime = position,
-                nextAvailableStart = result.nextAvailableStart,
-                status = CatchupPlaybackStatus.GAP,
-            )
-            is CatchupSeekResult.Latest -> mutableState.value = current.copy(
-                playbackTime = result.time,
-                nextAvailableStart = null,
-                status = CatchupPlaybackStatus.LATEST,
-            )
+            is CatchupSeekResult.Gap -> {
+                updateDisplayTime(position)
+                mutableState.value = current.copy(
+                    playbackTime = position,
+                    nextAvailableStart = result.nextAvailableStart,
+                    status = CatchupPlaybackStatus.GAP,
+                )
+            }
+            is CatchupSeekResult.Latest -> {
+                updateDisplayTime(result.time)
+                mutableState.value = current.copy(
+                    playbackTime = result.time,
+                    nextAvailableStart = null,
+                    status = CatchupPlaybackStatus.LATEST,
+                )
+            }
         }
     }
 
@@ -205,8 +215,13 @@ class CatchupPlayerController(
         val priorTime = playbackTime()
         channelIndex = next
         mutableState.value = CatchupPlayerState(currentChannel(), playbackTime = priorTime)
+        updateDisplayTime(priorTime)
         loadChannel(priorTime)
     }
+
+    fun channelUp() = selectChannel(channels[(channelIndex + 1) % channels.size].id)
+
+    fun channelDown() = selectChannel(channels[(channelIndex - 1 + channels.size) % channels.size].id)
 
     fun retry() {
         if (!released) loadChannel(playbackTime())
@@ -217,6 +232,12 @@ class CatchupPlayerController(
         val manifest = state.manifest ?: return state.playbackTime
         val block = manifest.blocks.getOrNull(currentBlockIndex) ?: return state.playbackTime
         return block.start.plusMillis(engine.positionMs.coerceAtLeast(0L))
+    }
+
+    fun refreshPlaybackClock() {
+        if (!released && mutableState.value.status == CatchupPlaybackStatus.PLAYING && engine.isPlaying) {
+            updateDisplayTime(playbackTime())
+        }
     }
 
     fun release() {
@@ -302,6 +323,7 @@ class CatchupPlayerController(
             status = CatchupPlaybackStatus.LOADING,
             errorMessage = null,
         )
+        updateDisplayTime(requestedTime)
         engine.prepare(block.url, positionMs)
     }
 
@@ -322,6 +344,7 @@ class CatchupPlayerController(
                     nextAvailableStart = null,
                     status = CatchupPlaybackStatus.LOADING,
                 )
+                updateDisplayTime(transition.block.start)
                 engine.prepare(transition.block.url, 0L)
             }
             is CatchupBlockTransition.Gap -> {
@@ -331,6 +354,7 @@ class CatchupPlayerController(
                     nextAvailableStart = transition.nextAvailableStart,
                     status = CatchupPlaybackStatus.GAP,
                 )
+                updateDisplayTime(manifest.blocks[currentBlockIndex].end)
             }
             is CatchupBlockTransition.Latest -> {
                 engine.pause()
@@ -339,6 +363,7 @@ class CatchupPlayerController(
                     nextAvailableStart = null,
                     status = CatchupPlaybackStatus.LATEST,
                 )
+                updateDisplayTime(transition.time)
             }
         }
     }
@@ -356,5 +381,9 @@ class CatchupPlayerController(
     private fun publishError(error: Exception) {
         val message = (error as? CatchupApiException)?.error?.uiMessage ?: error.message ?: "回看服务异常"
         mutableState.value = mutableState.value.copy(status = CatchupPlaybackStatus.ERROR, errorMessage = message)
+    }
+
+    private fun updateDisplayTime(time: Instant?) {
+        if (time != null && mutableDisplayTime.value != time) mutableDisplayTime.value = time
     }
 }

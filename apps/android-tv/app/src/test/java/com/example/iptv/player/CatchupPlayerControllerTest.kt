@@ -107,6 +107,46 @@ class CatchupPlayerControllerTest {
     }
 
     @Test
+    fun `channel up and down wrap while preserving the current absolute selection`() = runTest {
+        val repository = FakeCatchupRepository(start)
+        val engine = FakeCatchupEngine()
+        val controller = controller(repository, engine)
+        advanceUntilIdle()
+        controller.seekBySeconds(30)
+        advanceUntilIdle()
+
+        controller.channelDown()
+        advanceUntilIdle()
+        assertEquals("c2", controller.state.value.channel.id)
+        assertEquals(start.plusSeconds(30), repository.manifestRequests.last())
+
+        controller.channelUp()
+        advanceUntilIdle()
+        assertEquals("c1", controller.state.value.channel.id)
+        assertEquals(start.plusSeconds(30), repository.manifestRequests.last())
+    }
+
+    @Test
+    fun `display clock advances only while recorded playback is active`() = runTest {
+        val engine = FakeCatchupEngine()
+        val controller = controller(FakeCatchupRepository(start), engine)
+        advanceUntilIdle()
+        engine.listener.onReady()
+        engine.positionMs = 5_000L
+
+        controller.refreshPlaybackClock()
+        assertEquals(start.plusSeconds(5), controller.displayTime.value)
+
+        controller.togglePlayPause()
+        engine.positionMs = 9_000L
+        controller.refreshPlaybackClock()
+        assertEquals(start.plusSeconds(5), controller.displayTime.value)
+
+        controller.release()
+        assertEquals(start.plusSeconds(5), controller.displayTime.value)
+    }
+
+    @Test
     fun `superseded async result cannot replace newer channel and release clears ownership`() = runTest {
         val repository = DelayedCatchupRepository(start)
         val engine = FakeCatchupEngine()
@@ -155,6 +195,7 @@ class CatchupPlayerControllerTest {
 private class FakeCatchupEngine : CatchupPlaybackEngine {
     override var listener: CatchupPlaybackEngine.Listener = CatchupPlaybackEngine.Listener.NONE
     override val player = null
+    override var positionMs = 0L
     override var isPlaying = true
     var preparedUrl: String? = null
     var preparedPositionMs: Long? = null

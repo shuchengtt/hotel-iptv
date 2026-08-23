@@ -53,6 +53,7 @@ fun LiveTvScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyFocus = remember { FocusRequester() }
+    val actionFocus = remember { FocusRequester() }
     val controller = remember(channels) {
         PlayerController(channels, Media3PlaybackEngineFactory(context), scope)
     }
@@ -61,6 +62,9 @@ fun LiveTvScreen(
     var actionLayerVisible by remember { mutableStateOf(false) }
     DisposableEffect(controller) { onDispose(controller::release) }
     LaunchedEffect(Unit) { keyFocus.requestFocus() }
+    LaunchedEffect(actionLayerVisible) {
+        if (actionLayerVisible) actionFocus.requestFocus() else keyFocus.requestFocus()
+    }
 
     Box(
         modifier = Modifier
@@ -70,13 +74,30 @@ fun LiveTvScreen(
             .focusable()
             .onPreviewKeyEvent { event ->
                 if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                if (actionLayerVisible) {
+                    return@onPreviewKeyEvent when (event.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP,
+                        KeyEvent.KEYCODE_DPAD_DOWN,
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER -> false
+                        KeyEvent.KEYCODE_MENU,
+                        KeyEvent.KEYCODE_BACK -> {
+                            actionLayerVisible = false
+                            true
+                        }
+                        KeyEvent.KEYCODE_CHANNEL_UP,
+                        KeyEvent.KEYCODE_CHANNEL_DOWN,
+                        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> true
+                        else -> true
+                    }
+                }
                 when (event.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_CHANNEL_UP -> controller.channelUp()
                     KeyEvent.KEYCODE_CHANNEL_DOWN -> controller.channelDown()
                     KeyEvent.KEYCODE_DPAD_UP -> if (state.channelListVisible) return@onPreviewKeyEvent false else controller.channelUp()
                     KeyEvent.KEYCODE_DPAD_DOWN -> if (state.channelListVisible) return@onPreviewKeyEvent false else controller.channelDown()
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU -> {
-                        if (!state.channelListVisible) actionLayerVisible = !actionLayerVisible
+                        if (!state.channelListVisible) actionLayerVisible = true
                         else return@onPreviewKeyEvent false
                     }
                     KeyEvent.KEYCODE_BACK -> {
@@ -150,7 +171,7 @@ fun LiveTvScreen(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                liveActionLabels.forEach { label ->
+                liveActionLabels.forEachIndexed { index, label ->
                     Button(
                         onClick = {
                             when (label) {
@@ -168,7 +189,10 @@ fun LiveTvScreen(
                                 }
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().tvFocusBorder(),
+                        modifier = Modifier
+                            .then(if (index == initialLiveActionFocus()) Modifier.focusRequester(actionFocus) else Modifier)
+                            .fillMaxWidth()
+                            .tvFocusBorder(),
                     ) { Text(label, modifier = Modifier.fillMaxWidth()) }
                 }
             }

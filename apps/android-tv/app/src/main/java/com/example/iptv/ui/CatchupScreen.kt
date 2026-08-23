@@ -44,9 +44,12 @@ import com.example.iptv.player.CatchupPlaybackStatus
 import com.example.iptv.player.CatchupPlayerController
 import com.example.iptv.player.CatchupPlaybackEngineFactory
 import com.example.iptv.player.Media3CatchupPlaybackEngine
+import com.example.iptv.player.CatchupTimeline
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @Composable
 fun CatchupScreen(
@@ -54,22 +57,24 @@ fun CatchupScreen(
     startChannelId: String,
     repository: CatchupRepository,
     onBackToLive: () -> Unit,
+    engineFactory: CatchupPlaybackEngineFactory? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyFocus = remember { FocusRequester() }
     val dateFocus = remember { FocusRequester() }
-    val controller = remember(channels, startChannelId, repository) {
+    val controller = remember(channels, startChannelId, repository, engineFactory) {
         CatchupPlayerController(
             channels = channels,
             startChannelId = startChannelId,
             repository = repository,
-            engineFactory = CatchupPlaybackEngineFactory { Media3CatchupPlaybackEngine(context) },
+            engineFactory = engineFactory ?: CatchupPlaybackEngineFactory { Media3CatchupPlaybackEngine(context) },
             scope = scope,
         )
     }
     val state by controller.state.collectAsStateWithLifecycle()
     val activePlayer by controller.activePlayer.collectAsStateWithLifecycle()
+    val displayTime by controller.displayTime.collectAsStateWithLifecycle()
     var playerView: PlayerView? by remember { mutableStateOf(null) }
     var controlsHaveFocus by remember { mutableStateOf(false) }
     val availableMinutes = remember(state.availability) { catchupSelectableMinutes(state.availability?.ranges.orEmpty()) }
@@ -83,6 +88,19 @@ fun CatchupScreen(
     LaunchedEffect(Unit) { keyFocus.requestFocus() }
     LaunchedEffect(availableMinutes) {
         if (availableMinutes.isNotEmpty()) dateFocus.requestFocus()
+    }
+    LaunchedEffect(controller, state.status) {
+        while (isActive && state.status == CatchupPlaybackStatus.PLAYING) {
+            controller.refreshPlaybackClock()
+            delay(CATCHUP_CLOCK_TICK_MILLIS)
+        }
+    }
+    LaunchedEffect(controller, state.status) {
+        if (state.status == CatchupPlaybackStatus.LATEST) {
+            delay(LATEST_RETURN_MILLIS)
+            controller.release()
+            onBackToLive()
+        }
     }
     BackHandler {
         controller.release()
@@ -100,6 +118,8 @@ fun CatchupScreen(
                 when (event.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_DPAD_LEFT -> if (controlsHaveFocus) return@onPreviewKeyEvent false else controller.seekBySeconds(-30)
                     KeyEvent.KEYCODE_DPAD_RIGHT -> if (controlsHaveFocus) return@onPreviewKeyEvent false else controller.seekBySeconds(30)
+                    KeyEvent.KEYCODE_DPAD_UP -> controller.channelUp()
+                    KeyEvent.KEYCODE_DPAD_DOWN -> controller.channelDown()
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (controlsHaveFocus) return@onPreviewKeyEvent false else controller.togglePlayPause()
                     KeyEvent.KEYCODE_BACK -> {
                         controller.release()
@@ -128,7 +148,7 @@ fun CatchupScreen(
         ) {
             Text("回看 · ${state.channel.number}  ${state.channel.name}", color = Color.White, fontSize = 24.sp)
             Text(
-                state.playbackTime?.let(::formatCatchupLocalTime) ?: "正在加载录像",
+                displayTime?.let(::formatCatchupLocalTime) ?: state.playbackTime?.let(::formatCatchupLocalTime) ?: "正在加载录像",
                 color = Color(0xFFD5DBDF),
                 fontSize = 18.sp,
             )
@@ -137,11 +157,13 @@ fun CatchupScreen(
             state = state.status,
             error = state.errorMessage,
             availableMinutes = availableMinutes,
-            selected = state.playbackTime,
+            selected = displayTime ?: state.playbackTime,
+            nextAvailableStart = state.nextAvailableStart,
             onSelectTime = controller::selectTime,
             onSeek = controller::seekBySeconds,
             onToggle = controller::togglePlayPause,
             onRetry = controller::retry,
+            onJumpToNext = { controller.selectTime(it) },
             modifier = Modifier.align(Alignment.BottomCenter).onFocusChanged { controlsHaveFocus = it.hasFocus },
             dateFocus = dateFocus,
         )
@@ -154,10 +176,12 @@ private fun CatchupControls(
     error: String?,
     availableMinutes: List<Instant>,
     selected: Instant?,
+    nextAvailableStart: Instant?,
     onSelectTime: (Instant) -> Unit,
     onSeek: (Long) -> Unit,
     onToggle: () -> Unit,
     onRetry: () -> Unit,
+    onJumpToNext: (Instant) -> Unit,
     modifier: Modifier = Modifier,
     dateFocus: FocusRequester,
 ) {
@@ -171,32 +195,42 @@ private fun CatchupControls(
             CatchupControlButton("快进 30 秒") { onSeek(30) }
         }
         if (availableMinutes.isNotEmpty()) {
+            val reference = selected ?: availableMinutes.last()
+            val selectedDate = selected?.atZone(CATCHUP_ZONE)?.toLocalDate()
+            val dateValues = availableMinutes.distinctBy { it.atZone(CATCHUP_ZONE).toLocalDate() }
+            val hourValues = availableMinutes.filter { it.atZone(CATCHUP_ZONE).toLocalDate() == selectedDate }
+                .distinctBy { it.atZone(CATCHUP_ZONE).hour }
+            val selectedHour = hourValues.firstOrNull { it.atZone(CATCHUP_ZONE).hour == selected?.atZone(CATCHUP_ZONE)?.hour }
+                ?: hourValues.firstOrNull()
             Text("日期", color = Color(0xFFD5DBDF), fontSize = 15.sp)
             CatchupPickerRow(
-                values = availableMinutes.distinctBy { it.atZone(CATCHUP_ZONE).toLocalDate() },
+                values = dateValues,
                 selected = selected,
-                label = { it.atZone(CATCHUP_ZONE).toLocalDate().toString() },
+                label = { catchupDateLabel(it, reference) },
                 onSelect = onSelectTime,
                 initialFocus = dateFocus,
             )
             Text("小时", color = Color(0xFFD5DBDF), fontSize = 15.sp)
             CatchupPickerRow(
-                values = availableMinutes.distinctBy { it.atZone(CATCHUP_ZONE).hour },
+                values = hourValues,
                 selected = selected,
                 label = { "%02d 时".format(it.atZone(CATCHUP_ZONE).hour) },
                 onSelect = onSelectTime,
             )
             Text("分钟", color = Color(0xFFD5DBDF), fontSize = 15.sp)
-            CatchupPickerRow(
-                values = availableMinutes,
+            CatchupMinuteRow(
+                options = selectedHour?.let { catchupMinuteOptions(it, availableMinutes.toSet()) }.orEmpty(),
                 selected = selected,
-                label = { "%02d 分".format(it.atZone(CATCHUP_ZONE).minute) },
                 onSelect = onSelectTime,
-                initialFocusIndex = initialCatchupMinuteFocus(availableMinutes, availableMinutes.toSet()),
             )
         }
         when (state) {
-            CatchupPlaybackStatus.GAP -> Text("所选位置存在录像空档", color = Color(0xFFFFD166), fontSize = 16.sp)
+            CatchupPlaybackStatus.GAP -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("所选位置存在录像空档", color = Color(0xFFFFD166), fontSize = 16.sp)
+                nextAvailableStart?.let {
+                    CatchupControlButton("跳到下一可用时间") { onJumpToNext(it) }
+                }
+            }
             CatchupPlaybackStatus.LATEST -> Text("已到达最新可回看位置", color = Color(0xFFFFD166), fontSize = 16.sp)
             CatchupPlaybackStatus.EMPTY -> Text("暂无可回看录像", color = Color(0xFFFFD166), fontSize = 16.sp)
             CatchupPlaybackStatus.ERROR -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -204,6 +238,31 @@ private fun CatchupControls(
                 CatchupControlButton("重试", onRetry)
             }
             else -> Unit
+        }
+    }
+}
+
+@Composable
+private fun CatchupMinuteRow(
+    options: List<CatchupMinuteOption>,
+    selected: Instant?,
+    onSelect: (Instant) -> Unit,
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        items(options, key = { it.time.toEpochMilli() }) { option ->
+            Button(
+                onClick = { onSelect(option.time) },
+                enabled = option.enabled,
+                modifier = Modifier.widthIn(min = 72.dp, max = 88.dp).heightIn(min = 48.dp).tvFocusBorder(
+                    if (selected?.truncatedTo(java.time.temporal.ChronoUnit.MINUTES) == option.time) Color.White else TvFocusColor,
+                ),
+            ) {
+                Text(
+                    "%02d 分".format(option.time.atZone(CATCHUP_ZONE).minute),
+                    color = if (option.enabled) Color.White else Color(0xFF7B858C),
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -247,12 +306,31 @@ private fun CatchupControlButton(label: String, onClick: () -> Unit) {
 
 internal val liveActionLabels = listOf("频道列表", "回看", "返回首页")
 
+internal fun initialLiveActionFocus(): Int = 0
+
+internal fun nextLiveActionFocus(current: Int, direction: Int, size: Int): Int {
+    if (size <= 0) return -1
+    return (current.coerceIn(0, size - 1) + if (direction < 0) size - 1 else 1) % size
+}
+
 internal fun releaseLiveThenOpenCatchup(releaseLive: () -> Unit, openCatchup: () -> Unit) {
     releaseLive()
     openCatchup()
 }
 
 internal fun catchupMinuteEnabled(minute: Instant, enabled: Set<Instant>): Boolean = minute in enabled
+
+internal data class CatchupMinuteOption(val time: Instant, val enabled: Boolean)
+
+internal fun catchupDateLabel(time: Instant, reference: Instant): String = CatchupTimeline.dayLabel(time, reference)
+
+internal fun catchupMinuteOptions(selectedHour: Instant, enabled: Set<Instant>): List<CatchupMinuteOption> {
+    val hour = selectedHour.atZone(CATCHUP_ZONE).withMinute(0).withSecond(0).withNano(0)
+    return (0..59).map { minute ->
+        val time = hour.plusMinutes(minute.toLong()).toInstant()
+        CatchupMinuteOption(time, time in enabled)
+    }
+}
 
 internal fun initialCatchupMinuteFocus(minutes: List<Instant>, enabled: Set<Instant>): Int =
     minutes.indexOfFirst { it in enabled }
@@ -277,6 +355,8 @@ internal fun catchupControlLayoutFits(widthPx: Int, heightPx: Int): Boolean = wi
 
 private val CATCHUP_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
 private val CATCHUP_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+private const val CATCHUP_CLOCK_TICK_MILLIS = 1_000L
+private const val LATEST_RETURN_MILLIS = 2_000L
 
 private fun catchupSelectableMinutes(ranges: List<com.example.iptv.data.CatchupRange>): List<Instant> = buildList {
     for (range in ranges) {
