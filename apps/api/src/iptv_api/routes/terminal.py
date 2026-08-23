@@ -216,6 +216,42 @@ def unavailable_configuration() -> HTTPException:
     )
 
 
+def current_published_channel_media_path(
+    version: PublishedVersion | None, channel_id: UUID
+) -> str | None:
+    if version is None or not isinstance(version.public_payload, Mapping):
+        return None
+    channels = version.public_payload.get("channels")
+    if not isinstance(channels, list):
+        return None
+    for channel in channels:
+        if not isinstance(channel, Mapping) or channel.get("enabled") is False:
+            continue
+        channel_value = channel.get("id")
+        if not isinstance(channel_value, str):
+            continue
+        try:
+            published_id = UUID(channel_value)
+        except ValueError:
+            continue
+        if published_id != channel_id:
+            continue
+        return normalized_published_media_path(channel.get("media_path"))
+    return None
+
+
+def normalized_published_media_path(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    media_path = value.strip()
+    if not media_path.startswith("/"):
+        return None
+    parts = media_path.split("/")[1:]
+    if not parts or any(not part or part in {".", ".."} for part in parts):
+        return None
+    return media_path
+
+
 def published_hotel_address(version: PublishedVersion | None) -> str:
     if version is None or not isinstance(version.public_payload, Mapping):
         return ""

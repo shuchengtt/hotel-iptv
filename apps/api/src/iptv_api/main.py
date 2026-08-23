@@ -14,6 +14,7 @@ from iptv_api.routes.admin_runtime import router as admin_runtime_router
 from iptv_api.routes.admin_vod import router as admin_vod_router
 from iptv_api.routes.terminal import router as terminal_router
 from iptv_api.routes.terminal import websocket_router as terminal_websocket_router
+from iptv_api.routes.terminal_catchup import router as terminal_catchup_router
 from iptv_api.services.mediamtx import MediaMtxClient
 from iptv_api.services.recording_coordinator import RecordingCoordinator
 from iptv_api.services.recordings import RecordingManagerClient, RecorderControlClient
@@ -54,6 +55,7 @@ app.include_router(admin_publish_router)
 app.include_router(admin_runtime_router)
 app.include_router(admin_vod_router)
 app.include_router(terminal_router)
+app.include_router(terminal_catchup_router)
 app.include_router(terminal_websocket_router)
 app.router.lifespan_context = lifespan
 
