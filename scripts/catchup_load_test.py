@@ -3,9 +3,11 @@ import concurrent.futures
 import ipaddress
 import json
 import math
+import os
 import statistics
 import sys
 import time
+from uuid import UUID
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -46,6 +48,19 @@ def validate_local_api_base(api_base_url: str) -> str:
     return api_base_url.rstrip("/")
 
 
+def validate_uuid(value: str) -> str:
+    try:
+        return str(UUID(value))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError("identifier must be a UUID") from exc
+
+
+def validate_terminal_token(value: str | None) -> str:
+    if not isinstance(value, str) or not value or len(value) > 512:
+        raise ValueError("IPTV_LOAD_TERMINAL_TOKEN must be non-empty and at most 512 characters")
+    return value
+
+
 def resolve_playback_url(api_base_url: str, playback_url: object) -> str:
     base = validate_local_api_base(api_base_url)
     if not isinstance(playback_url, str) or not playback_url.startswith("/playback/get?"):
@@ -61,8 +76,11 @@ def consume_block(
     *,
     headers: dict[str, str],
     timeout: int = 120,
+    deadline: float | None = None,
+    max_read_timeout_seconds: float = 5.0,
     open_url: Callable[..., Any] = urlopen,
     clock: Callable[[], float] = time.monotonic,
+    set_read_timeout: Callable[[Any, float], None] | None = None,
 ) -> BlockResult:
     started = clock()
     request = Request(url, headers=headers)
@@ -74,6 +92,12 @@ def consume_block(
         if content_length and content_length.isdigit():
             expected_bytes = int(content_length)
         while True:
+            if deadline is not None:
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    raise TimeoutError("session deadline expired during playback read")
+                configure_timeout = set_read_timeout or set_response_read_timeout
+                configure_timeout(response, min(max_read_timeout_seconds, remaining))
             chunk = response.read(READ_CHUNK_BYTES)
             if not chunk:
                 break
@@ -91,6 +115,12 @@ def consume_block(
         elapsed_seconds=finished - started,
         disconnects=disconnects,
     )
+
+
+def set_response_read_timeout(response: Any, timeout: float) -> None:
+    socket = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    if socket is not None and hasattr(socket, "settimeout"):
+        socket.settimeout(timeout)
 
 
 def fetch_json(url: str, *, headers: dict[str, str], timeout: int) -> dict[str, Any]:
@@ -126,6 +156,9 @@ def run_session(
     while clock() < deadline:
         attempts += 1
         try:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                break
             payload = fetch_json(
                 manifest_url(
                     api_base_url,
@@ -133,7 +166,7 @@ def run_session(
                     datetime.now(UTC) - timedelta(seconds=start_offset_seconds),
                 ),
                 headers=headers,
-                timeout=request_timeout_seconds,
+                timeout=max(1, min(request_timeout_seconds, math.ceil(remaining))),
             )
             blocks = payload.get("blocks")
             if not isinstance(blocks, list) or not blocks:
@@ -146,7 +179,9 @@ def run_session(
                 result = consume_block(
                     resolve_playback_url(api_base_url, block.get("url")),
                     headers=headers,
-                    timeout=request_timeout_seconds,
+                    timeout=max(1, min(request_timeout_seconds, math.ceil(deadline - clock()))),
+                    deadline=deadline,
+                    max_read_timeout_seconds=min(5.0, request_timeout_seconds),
                     clock=clock,
                 )
                 totals["bytes_received"] += result.bytes_received
@@ -183,7 +218,8 @@ def percentile(values: list[float], fraction: float) -> float | None:
 
 
 def summarize_sessions(
-    sessions: list[dict[str, Any]], *, requested_sessions: int, duration_seconds: int
+    sessions: list[dict[str, Any]], *, requested_sessions: int, duration_seconds: int,
+    wall_clock_seconds: float,
 ) -> dict[str, Any]:
     bytes_received = sum(int(item["bytes_received"]) for item in sessions)
     failures = sum(int(item["failures"]) for item in sessions)
@@ -206,7 +242,9 @@ def summarize_sessions(
         "bytes_received": bytes_received,
         "response_failures": failures,
         "disconnects": disconnects,
-        "sustained_throughput_bytes_per_second": bytes_received / elapsed if elapsed else 0.0,
+        "overall_wall_clock_seconds": wall_clock_seconds,
+        "sustained_throughput_bytes_per_second": bytes_received / wall_clock_seconds if wall_clock_seconds else 0.0,
+        "per_session_throughput_bytes_per_second": bytes_received / elapsed if elapsed else 0.0,
         "startup_latency_ms": {
             "count": len(startup),
             "min": min(startup) if startup else None,
@@ -221,8 +259,8 @@ def summarize_sessions(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Bounded local catch-up MP4 streaming load client")
     parser.add_argument("--api-base-url", required=True)
-    parser.add_argument("--device-id", required=True)
-    parser.add_argument("--terminal-token", required=True)
+    parser.add_argument("--device-id", default=os.environ.get("IPTV_LOAD_DEVICE_ID"))
+    parser.add_argument("--terminal-token", default=os.environ.get("IPTV_LOAD_TERMINAL_TOKEN"))
     parser.add_argument("--channel-id", required=True)
     parser.add_argument("--sessions", type=int, default=MAX_SESSIONS)
     parser.add_argument("--duration-seconds", type=int, default=DEFAULT_DURATION_SECONDS)
@@ -240,6 +278,9 @@ def parse_args() -> argparse.Namespace:
         parser.error("--request-timeout-seconds must be between 5 and 3600")
     try:
         args.api_base_url = validate_local_api_base(args.api_base_url)
+        args.device_id = validate_uuid(args.device_id)
+        args.channel_id = validate_uuid(args.channel_id)
+        args.terminal_token = validate_terminal_token(args.terminal_token)
     except ValueError as exc:
         parser.error(str(exc))
     return args
@@ -251,6 +292,7 @@ def main() -> int:
         "Authorization": f"Bearer {args.terminal_token}",
         "X-Device-Id": args.device_id,
     }
+    wall_clock_started = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.sessions) as executor:
         futures = [
             executor.submit(
@@ -269,6 +311,7 @@ def main() -> int:
         session_results,
         requested_sessions=args.sessions,
         duration_seconds=args.duration_seconds,
+        wall_clock_seconds=max(0.0, time.monotonic() - wall_clock_started),
     )
     summary["acceptance_met"] = (
         summary["successful_sessions"] == args.sessions

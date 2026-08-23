@@ -13,19 +13,21 @@ Channel catch-up recording is optional. The live stack remains usable without a 
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-catchup.ps1 -Phase Baseline
 ```
 
-5. After the additional disk is attached, recording services are running, and a reserved published test channel has produced a finalized segment, run the recording phase. It needs real terminal credentials and two reviewed helper scripts that disable then restore only that reserved channel.
+5. `-Phase Full` performs the controlled transition: it verifies baseline readiness with recording absent, starts only `recorder-mediamtx` and `recording-manager` after validating the configured disk, waits for their storage/runtime readiness, performs recording checks, then stops only those services if it started them. Stop the recording watcher before `-Phase Full`, otherwise it can independently start the profile and invalidate the baseline. `-Phase Recording` remains available when the profile has already been started externally and never stops it.
+
+6. Set terminal credentials in the current shell and run against a reserved published test channel. The disable/enable helpers must change and restore only that channel; restoration is attempted even when the disable helper fails.
 
 ```powershell
+$env:IPTV_VERIFY_DEVICE_ID = '<terminal UUID>'
+$env:IPTV_VERIFY_TERMINAL_TOKEN = '<terminal bearer token>'
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-catchup.ps1 `
-  -Phase Recording `
-  -DeviceId '<terminal UUID>' `
-  -TerminalToken '<terminal bearer token>' `
+  -Phase Full `
   -ChannelId '<reserved test channel UUID>' `
   -DisableChannelScript 'C:\verified\disable-test-channel.ps1' `
   -EnableChannelScript 'C:\verified\enable-test-channel.ps1'
 ```
 
-The verifier never starts or stops services. It validates live-service readiness, recorder path configuration, a finalized segment within the bounded wait, terminal ranges/manifest calls, local MP4 bytes, retained media after the explicit test-channel disable, and restoration. Use `-DryRun` to validate the command and local prerequisites without starting runtime work.
+The verifier records each published channel's finalized-recording state before polling and requires a strictly newer finalized segment for the selected channel within two minutes. Recorder paths must be local RTSP/TCP, `record: true`, and runtime source-ready. It validates terminal ranges/manifest calls, local MP4 bytes, retained media after the explicit test-channel disable, and restoration. Use `-DryRun` to validate the command and local prerequisites without starting runtime work.
 
 After the recording profile is deliberately stopped for a disk-loss or cleanup check, run the baseline phase again to prove `/health/ready` remains available while the recorder services are absent.
 
@@ -38,13 +40,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/load-test-catchup.ps
 
 `scripts/catchup_load_test.py` uses real terminal API requests and continuously reads API-generated relative `/playback/get` MP4 blocks. It accepts only loopback or private-LAN API base URLs, requires terminal authentication, defaults to 20 sessions for 30 minutes, and caps overrides at those values. It emits JSON with startup latency, response failures, bytes, disconnects, and sustained throughput.
 
-`scripts/load-test-catchup.ps1` runs the existing RTSP client and the catch-up client together. It requires at least ten configured recorder paths before it starts, captures MediaMTX path/session counts, Docker CPU/memory, available Windows disk counters, API/Nginx error lines, process exit codes, and the catch-up client report under `.runtime`. Its generated RTSP container name is unique, and cleanup stops only the two processes and container started by that invocation.
+`scripts/load-test-catchup.ps1` runs the existing RTSP client and the catch-up client together. It requires at least ten dynamic recorder paths that are local RTSP/TCP, `record: true`, and source-ready before it starts. It queries that state through the recording-profile network, captures MediaMTX path/session counts, Docker CPU/memory, available Windows disk counters, API/Nginx error lines, process exit codes, and the catch-up client report under `.runtime`. Its generated RTSP container name is unique, and cleanup stops only the two processes and container started by that invocation.
 
 ```powershell
+$env:IPTV_LOAD_DEVICE_ID = '<terminal UUID>'
+$env:IPTV_LOAD_TERMINAL_TOKEN = '<terminal bearer token>'
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/load-test-catchup.ps1 `
   -ApiBaseUrl 'http://127.0.0.1:8080' `
-  -DeviceId '<terminal UUID>' `
-  -TerminalToken '<terminal bearer token>' `
   -ChannelId '<reserved recorded channel UUID>' `
   -LiveSessions 100 -CatchupSessions 20 -DurationMinutes 30
 ```
@@ -56,6 +58,7 @@ Do not run the 30-minute load command until a valid local recording manifest exi
 ```powershell
 python scripts/catchup_load_test.tests.py
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-catchup.tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/load-test-catchup.tests.ps1
 python infra/mediamtx/test_config.py
 python infra/recorder-mediamtx/test_config.py
 python infra/nginx/test_config.py

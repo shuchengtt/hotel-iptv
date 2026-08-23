@@ -5,8 +5,8 @@ param(
     [ValidateSet("Baseline", "Recording", "Full")]
     [string]$Phase = "Full",
     [string]$ApiBaseUrl = "http://127.0.0.1:8080",
-    [string]$DeviceId,
-    [string]$TerminalToken,
+    [string]$DeviceId = $env:IPTV_VERIFY_DEVICE_ID,
+    [string]$TerminalToken = $env:IPTV_VERIFY_TERMINAL_TOKEN,
     [string]$ChannelId,
     [string]$RecordingPath,
     [ValidateRange(5, 120)]
@@ -42,15 +42,27 @@ function Test-LocalApiBaseUri {
     )
 }
 
+function Test-StrictUuid {
+    param([string]$Value)
+    $parsed = [guid]::Empty
+    return -not [string]::IsNullOrWhiteSpace($Value) -and [guid]::TryParseExact($Value, "D", [ref]$parsed)
+}
+
 function Get-RecorderPathIssues {
     param(
         [Parameter(Mandatory)] [string[]]$PublishedPaths,
-        [Parameter(Mandatory)] $RecorderConfigs
+        [Parameter(Mandatory)] $RecorderConfigs,
+        [Parameter(Mandatory)] $RuntimePaths
     )
     $byName = @{}
+    $runtimeByName = @{}
     foreach ($config in @($RecorderConfigs)) {
         $name = Get-ObjectValue $config "name"
         if ($name -is [string] -and $name) { $byName[$name.TrimStart('/')] = $config }
+    }
+    foreach ($runtimePath in @($RuntimePaths)) {
+        $name = Get-ObjectValue $runtimePath "name"
+        if ($name -is [string] -and $name) { $runtimeByName[$name.TrimStart('/')] = $runtimePath }
     }
     $issues = [System.Collections.Generic.List[string]]::new()
     foreach ($publishedPath in $PublishedPaths) {
@@ -63,11 +75,27 @@ function Get-RecorderPathIssues {
         $source = Get-ObjectValue $config "source"
         $transport = Get-ObjectValue $config "rtspTransport"
         $onDemand = Get-ObjectValue $config "sourceOnDemand"
+        $record = Get-ObjectValue $config "record"
+        $runtime = $runtimeByName[$path]
         if ($source -ne "rtsp://mediamtx:8554/$path") { $issues.Add("Recorder path '$path' has a non-local RTSP source.") }
         if ($transport -ine "tcp") { $issues.Add("Recorder path '$path' is not configured for RTSP/TCP.") }
         if ($onDemand -ne $false) { $issues.Add("Recorder path '$path' must not be source-on-demand.") }
+        if ($record -ne $true) { $issues.Add("Recorder path '$path' is not record-enabled.") }
+        if ($null -eq $runtime -or (Get-ObjectValue $runtime "sourceReady") -ne $true) { $issues.Add("Recorder path '$path' source is not ready.") }
     }
     return $issues
+}
+
+function Get-StrictlyNewerFinalizedPaths {
+    param([hashtable]$Before, [hashtable]$After)
+    $newer = [System.Collections.Generic.List[string]]::new()
+    foreach ($path in $Before.Keys) {
+        $beforeValue = [DateTimeOffset]::MinValue
+        $afterValue = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParse([string]$After[$path], [ref]$afterValue)) { continue }
+        if (-not [DateTimeOffset]::TryParse([string]$Before[$path], [ref]$beforeValue) -or $afterValue -gt $beforeValue) { $newer.Add($path) }
+    }
+    return $newer
 }
 
 function Invoke-LocalApiJson {
@@ -93,14 +121,98 @@ function Assert-ServiceState {
     if ($RequireHealth -and $row.Health -ne "healthy") { throw "Service '$Service' is not healthy." }
 }
 
-function Get-RecorderConfigPaths {
-    $code = "import urllib.request; print(urllib.request.urlopen('http://recorder-mediamtx:9997/v3/config/paths/list', timeout=10).read().decode())"
-    $output = @(& docker compose exec -T api python -c $code)
-    if ($LASTEXITCODE -ne 0) { throw "Unable to query recorder MediaMTX configuration through the API container." }
-    $payload = ($output -join "`n") | ConvertFrom-Json
-    $items = Get-ObjectValue $payload "items"
-    if ($items -isnot [System.Collections.IEnumerable]) { throw "Recorder MediaMTX returned an invalid path configuration response." }
-    return @($items)
+function Invoke-RecordingProfilePython {
+    param([Parameter(Mandatory)] [string]$Code)
+    $arguments = @("compose", "-f", "compose.yaml", "-f", "compose.recording.yaml", "--profile", "recording", "exec", "-T", "recording-manager", "python", "-c", $Code)
+    $output = @(& docker @arguments)
+    if ($LASTEXITCODE -ne 0) { throw "Unable to query the recorder through the recording profile network." }
+    return $output -join "`n"
+}
+
+function Get-RecorderPathState {
+    $code = "import json,urllib.request; base='http://recorder-mediamtx:9997/v3'; result={}; [result.update({name:json.load(urllib.request.urlopen(base+path,timeout=10)).get('items',[])}) for name,path in [('configs','/config/paths/list'),('runtime','/paths/list')]]; print(json.dumps(result))"
+    $payload = Invoke-RecordingProfilePython -Code $code | ConvertFrom-Json
+    $configs = Get-ObjectValue $payload "configs"
+    $runtime = Get-ObjectValue $payload "runtime"
+    if ($configs -isnot [System.Collections.IEnumerable] -or $runtime -isnot [System.Collections.IEnumerable]) { throw "Recorder MediaMTX returned an invalid path response." }
+    return [pscustomobject]@{ Configs = @($configs); Runtime = @($runtime) }
+}
+
+function Get-RecordingManagerStorage {
+    $code = "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8010/internal/v1/storage',timeout=10).read().decode())"
+    return Invoke-RecordingProfilePython -Code $code | ConvertFrom-Json
+}
+
+function Get-RecordingSnapshot {
+    param([string]$ApiBaseUrl, [string[]]$Paths)
+    $snapshot = @{}
+    foreach ($path in $Paths) {
+        $items = @(Get-PlaybackList -ApiBaseUrl $ApiBaseUrl -Path $path)
+        $latest = $items | ForEach-Object { Get-ObjectValue $_ "start" } | Where-Object { $_ } | Sort-Object | Select-Object -Last 1
+        $snapshot[$path] = [string]$latest
+    }
+    return $snapshot
+}
+
+function Wait-ForNewFinalizedRecording {
+    param([string]$ApiBaseUrl, [string[]]$Paths, [hashtable]$Before, [string]$RequiredPath, [int]$TimeoutSeconds)
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
+    do {
+        $after = Get-RecordingSnapshot -ApiBaseUrl $ApiBaseUrl -Paths $Paths
+        $newer = @(Get-StrictlyNewerFinalizedPaths -Before $Before -After $after)
+        if ($newer -contains $RequiredPath) { return $after }
+        Start-Sleep -Seconds 5
+    } while ([DateTimeOffset]::UtcNow -lt $deadline)
+    throw "No strictly newer finalized recording for '$RequiredPath' appeared within $TimeoutSeconds seconds."
+}
+
+function Start-OwnedRecordingProfile {
+    param([Parameter(Mandatory)] [string]$RecordingPath)
+    $env:IPTV_RECORDINGS_PATH = $RecordingPath
+    $arguments = @("compose", "-f", "compose.yaml", "-f", "compose.recording.yaml", "--profile", "recording", "up", "-d", "recorder-mediamtx", "recording-manager")
+    & docker @arguments
+    if ($LASTEXITCODE -ne 0) { throw "Failed to start the recording profile." }
+}
+
+function Stop-OwnedRecordingProfile {
+    $arguments = @("compose", "-f", "compose.yaml", "-f", "compose.recording.yaml", "--profile", "recording", "stop", "recorder-mediamtx", "recording-manager")
+    & docker @arguments
+    if ($LASTEXITCODE -ne 0) { throw "Failed to stop verifier-owned recording services." }
+}
+
+function Wait-ForRecordingProfileReady {
+    param([int]$TimeoutSeconds)
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
+    do {
+        try {
+            $rows = Get-ComposeRows -Recording
+            foreach ($service in @("recorder-mediamtx", "recording-manager")) { Assert-ServiceState -Rows $rows -Service $service -RequireHealth $false }
+            $storage = Get-RecordingManagerStorage
+            if ((Get-ObjectValue $storage "state") -eq "ready") { return }
+        } catch { }
+        Start-Sleep -Seconds 2
+    } while ([DateTimeOffset]::UtcNow -lt $deadline)
+    throw "Recording profile did not become ready within $TimeoutSeconds seconds."
+}
+
+function Invoke-DisableWithRestoration {
+    param(
+        [Parameter(Mandatory)] [scriptblock]$DisableAction,
+        [Parameter(Mandatory)] [scriptblock]$EnableAction,
+        [Parameter(Mandatory)] [scriptblock]$VerifyRestorationAction,
+        [scriptblock]$VerifyDisabledAction
+    )
+    $disableAttempted = $false
+    try {
+        $disableAttempted = $true
+        & $DisableAction
+        if ($VerifyDisabledAction) { & $VerifyDisabledAction }
+    } finally {
+        if ($disableAttempted) {
+            & $EnableAction
+            & $VerifyRestorationAction
+        }
+    }
 }
 
 function Get-PlaybackList {
@@ -156,11 +268,19 @@ if ($DryRun) {
     exit 0
 }
 
-if ([string]::IsNullOrWhiteSpace($DeviceId) -or [string]::IsNullOrWhiteSpace($TerminalToken) -or [string]::IsNullOrWhiteSpace($ChannelId)) {
-    throw "DeviceId, TerminalToken, and ChannelId are required outside -DryRun."
+if (-not (Test-StrictUuid -Value $DeviceId) -or -not (Test-StrictUuid -Value $ChannelId) -or [string]::IsNullOrWhiteSpace($TerminalToken)) {
+    throw "DeviceId and ChannelId must be UUIDs and TerminalToken is required outside -DryRun."
+}
+
+$validatedDisk = $null
+if ($Phase -eq "Full") {
+    if ([string]::IsNullOrWhiteSpace($configuredPath)) { throw "IPTV_RECORDINGS_PATH is required for Full verification." }
+    $validatedDisk = Resolve-RecordingDirectory -Path $configuredPath
+    $env:IPTV_RECORDINGS_PATH = $validatedDisk.Path
 }
 
 Push-Location $root
+$recordingProfileOwned = $false
 try {
     docker info *> $null
     if ($LASTEXITCODE -ne 0) { throw "Docker Desktop is not available." }
@@ -170,7 +290,7 @@ try {
     if ($runBaseline) {
         $liveRows = Get-ComposeRows
         foreach ($service in @("postgres", "mediamtx", "api", "nginx")) { Assert-ServiceState -Rows $liveRows -Service $service -RequireHealth $true }
-        $recordingRows = @($liveRows | Where-Object { $_.Service -in @("recorder-mediamtx", "recording-manager") })
+        $recordingRows = @(Get-ComposeRows -Recording | Where-Object { $_.Service -in @("recorder-mediamtx", "recording-manager") })
         if ($recordingRows.Count -ne 0) { throw "Baseline requires the recording profile to be stopped." }
         $ready = Invoke-WebRequest -UseBasicParsing -Uri "$api/health/ready" -TimeoutSec 10
         if ($ready.StatusCode -ne 200) { throw "Main readiness endpoint did not return HTTP 200." }
@@ -179,32 +299,30 @@ try {
 
     if ($runRecording) {
         if ([string]::IsNullOrWhiteSpace($configuredPath)) { throw "IPTV_RECORDINGS_PATH is required for recording verification." }
-        $disk = Resolve-RecordingDirectory -Path $configuredPath
+        $disk = if ($null -ne $validatedDisk) { $validatedDisk } else { Resolve-RecordingDirectory -Path $configuredPath }
         $env:IPTV_RECORDINGS_PATH = $disk.Path
-        $recordingRows = Get-ComposeRows -Recording
-        foreach ($service in @("recorder-mediamtx", "recording-manager")) { Assert-ServiceState -Rows $recordingRows -Service $service -RequireHealth $false }
-        $storageCode = "import urllib.request; print(urllib.request.urlopen('http://recording-manager:8010/internal/v1/storage', timeout=10).read().decode())"
-        $storageOutput = @(& docker compose exec -T api python -c $storageCode)
-        if ($LASTEXITCODE -ne 0) { throw "Recording manager is not responsive." }
-        $storage = ($storageOutput -join "`n") | ConvertFrom-Json
-        if ((Get-ObjectValue $storage "state") -ne "ready") { throw "Recording manager storage state is not ready." }
+        if ($Phase -eq "Full") {
+            Start-OwnedRecordingProfile -RecordingPath $disk.Path
+            $recordingProfileOwned = $true
+        }
+        Wait-ForRecordingProfileReady -TimeoutSeconds 60
 
         $configuration = Invoke-LocalApiJson -Url "$api/api/v1/terminal/config" -Headers $headers
         $publishedPaths = @($configuration.channels | Where-Object { $_.enabled -ne $false } | ForEach-Object { ([string]$_.media_path).TrimStart('/') } | Where-Object { $_ })
         if ($publishedPaths.Count -eq 0) { throw "Terminal configuration contains no enabled published channels." }
-        $issues = @(Get-RecorderPathIssues -PublishedPaths $publishedPaths -RecorderConfigs (Get-RecorderConfigPaths))
+        $selectedChannel = $configuration.channels | Where-Object { $_.id -eq $ChannelId } | Select-Object -First 1
+        $channelPath = ([string](Get-ObjectValue $selectedChannel "media_path")).TrimStart('/')
+        if (-not $channelPath -or $channelPath -notin $publishedPaths) { throw "ChannelId is not an enabled current published channel." }
+        $recorderState = Get-RecorderPathState
+        $issues = @(Get-RecorderPathIssues -PublishedPaths $publishedPaths -RecorderConfigs $recorderState.Configs -RuntimePaths $recorderState.Runtime)
         if ($issues.Count) { throw ($issues -join " ") }
+
+        $beforeSnapshot = Get-RecordingSnapshot -ApiBaseUrl $api -Paths $publishedPaths
+        $afterSnapshot = Wait-ForNewFinalizedRecording -ApiBaseUrl $api -Paths $publishedPaths -Before $beforeSnapshot -RequiredPath $channelPath -TimeoutSeconds $SegmentWaitSeconds
 
         $rangeUrl = "$api/api/v1/terminal/channels/$ChannelId/catchup/ranges"
         $ranges = Invoke-LocalApiJson -Url $rangeUrl -Headers $headers
-        if ($ranges.status -ne "available" -or @($ranges.ranges).Count -eq 0) {
-            $deadline = [DateTimeOffset]::UtcNow.AddSeconds($SegmentWaitSeconds)
-            do {
-                Start-Sleep -Seconds 5
-                $ranges = Invoke-LocalApiJson -Url $rangeUrl -Headers $headers
-            } while (($ranges.status -ne "available" -or @($ranges.ranges).Count -eq 0) -and [DateTimeOffset]::UtcNow -lt $deadline)
-        }
-        if ($ranges.status -ne "available" -or @($ranges.ranges).Count -eq 0) { throw "No finalized recording became available within $SegmentWaitSeconds seconds." }
+        if ($ranges.status -ne "available" -or @($ranges.ranges).Count -eq 0) { throw "The strictly newer finalized recording is not available through catch-up ranges." }
         $start = [uri]::EscapeDataString([string]$ranges.ranges[-1].start)
         $manifest = Invoke-LocalApiJson -Url "$api/api/v1/terminal/channels/$ChannelId/catchup/manifest?start=$start" -Headers $headers
         $firstBlock = @($manifest.blocks) | Select-Object -First 1
@@ -216,27 +334,36 @@ try {
             if (-not (Test-Path -LiteralPath $DisableChannelScript -PathType Leaf) -or -not (Test-Path -LiteralPath $EnableChannelScript -PathType Leaf)) {
                 throw "DisableChannelScript and EnableChannelScript must both name existing scripts."
             }
-            $channelPath = ([string]($configuration.channels | Where-Object { $_.id -eq $ChannelId } | Select-Object -First 1).media_path).TrimStart('/')
-            if (-not $channelPath) { throw "ChannelId is not in the current terminal configuration." }
             $before = @(Get-PlaybackList -ApiBaseUrl $api -Path $channelPath)
-            & $DisableChannelScript $ChannelId
-            if ($LASTEXITCODE -ne 0) { throw "DisableChannelScript failed." }
-            try {
-                Start-Sleep -Seconds $SegmentWaitSeconds
-                $after = @(Get-PlaybackList -ApiBaseUrl $api -Path $channelPath)
-                $beforeUrls = @($before | ForEach-Object { $_.url })
-                if (@($after | Where-Object { $_.url -in $beforeUrls }).Count -ne $beforeUrls.Count) { throw "Disabling the test channel deleted retained media." }
-                $newItems = @($after | Where-Object { $_.start -gt ([DateTimeOffset]::UtcNow.AddSeconds(-$SegmentWaitSeconds).ToString("o")) })
-                if ($newItems.Count -gt 0) { throw "Disabling the test channel did not stop new recording." }
-            } finally {
-                & $EnableChannelScript $ChannelId
-                if ($LASTEXITCODE -ne 0) { throw "EnableChannelScript failed; restore the test channel immediately." }
-            }
+            Invoke-DisableWithRestoration `
+                -DisableAction {
+                    & $DisableChannelScript $ChannelId
+                    if ($LASTEXITCODE -ne 0) { throw "DisableChannelScript failed." }
+                } `
+                -VerifyDisabledAction {
+                    Start-Sleep -Seconds $SegmentWaitSeconds
+                    $after = @(Get-PlaybackList -ApiBaseUrl $api -Path $channelPath)
+                    $beforeUrls = @($before | ForEach-Object { $_.url })
+                    if (@($after | Where-Object { $_.url -in $beforeUrls }).Count -ne $beforeUrls.Count) { throw "Disabling the test channel deleted retained media." }
+                    $newItems = @($after | Where-Object { $_.start -gt ([DateTimeOffset]::UtcNow.AddSeconds(-$SegmentWaitSeconds).ToString("o")) })
+                    if ($newItems.Count -gt 0) { throw "Disabling the test channel did not stop new recording." }
+                } `
+                -EnableAction {
+                    & $EnableChannelScript $ChannelId
+                    if ($LASTEXITCODE -ne 0) { throw "EnableChannelScript failed; restore the test channel immediately." }
+                } `
+                -VerifyRestorationAction {
+                    $restoredState = Get-RecorderPathState
+                    $restoredIssues = @(Get-RecorderPathIssues -PublishedPaths @($channelPath) -RecorderConfigs $restoredState.Configs -RuntimePaths $restoredState.Runtime)
+                    if ($restoredIssues.Count) { throw "Test channel restoration could not be verified: $($restoredIssues -join ' ')" }
+                }
             Write-Host "test-channel disable/retention check: passed"
         } else {
             throw "DisableChannelScript and EnableChannelScript are required to complete the channel disable/retention check."
         }
     }
 } finally {
-    Pop-Location
+    try {
+        if ($recordingProfileOwned) { Stop-OwnedRecordingProfile }
+    } finally { Pop-Location }
 }
