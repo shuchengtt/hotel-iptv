@@ -2,6 +2,9 @@ $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
 $watcherPath = Join-Path $PSScriptRoot "recording-watch.ps1"
+$launcherPath = Join-Path $PSScriptRoot "start-recording-watch.ps1"
+$devScriptPath = Join-Path $PSScriptRoot "dev.ps1"
+$registrationScriptPath = Join-Path $PSScriptRoot "register-recording-watch-task.ps1"
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -29,6 +32,9 @@ if (-not (Test-Path -LiteralPath $watcherPath -PathType Leaf)) {
 Assert-True ($null -ne (Get-Command Test-RecordingWatchProcessCommand -ErrorAction SilentlyContinue)) "The exact watcher command validator should exist."
 Assert-True ($null -ne (Get-Command Test-RecordingWatchProcessOwnership -ErrorAction SilentlyContinue)) "The PID ownership validator should exist."
 Assert-True ($null -ne (Get-Command Invoke-WithRecordingWatchStartupMutex -ErrorAction SilentlyContinue)) "The watcher startup mutex helper should exist."
+Assert-True ($null -ne (Get-Command Get-RecordingWatchStartupMutexName -ErrorAction SilentlyContinue)) "The watcher mutex name helper should exist."
+Assert-True ($null -ne (Get-Command Start-WorkspaceRecordingWatch -ErrorAction SilentlyContinue)) "The common watcher launcher should exist."
+Assert-True (Test-Path -LiteralPath $launcherPath -PathType Leaf) "The dedicated watcher launcher script should exist."
 
 $testRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("iptv-recording-watch-tests-" + [guid]::NewGuid().ToString("N"))
 $literalDirectory = Join-Path $testRoot "recordings[watch]"
@@ -161,6 +167,61 @@ try {
     } "A held workspace mutex must fail closed."
     Assert-Equal $launches 0 "A concurrent holder must prevent duplicate watcher launch work."
     Assert-True (-not $lockHeld.Released) "A mutex that was not acquired must not be released by this process."
+
+    $lockNameCapture = [System.Collections.Generic.List[string]]::new()
+    $lockAvailable = [pscustomobject]@{ Released = $false }
+    $lockAvailable | Add-Member -MemberType ScriptMethod -Name WaitOne -Value { param($timeout) $true }
+    $lockAvailable | Add-Member -MemberType ScriptMethod -Name ReleaseMutex -Value { $this.Released = $true }
+    $lockAvailable | Add-Member -MemberType ScriptMethod -Name Dispose -Value { }
+    Invoke-WithRecordingWatchStartupMutex -WorkspaceRoot $root -MutexFactoryAction {
+        param($name)
+        $lockNameCapture.Add($name)
+        $lockAvailable
+    } -Action {} | Out-Null
+    $expectedMutexName = Get-RecordingWatchStartupMutexName -WorkspaceRoot $root
+    Assert-Equal $lockNameCapture.Count 1 "The mutex factory should receive exactly one name."
+    Assert-Equal $lockNameCapture[0] $expectedMutexName "The mutex factory should receive the exact workspace mutex name."
+    Assert-True ($lockNameCapture[0] -match '^Local\\IPTV-RecordingWatch-[0-9A-F]{16}$') "The mutex name must contain exactly one Local namespace separator."
+    Assert-True $lockAvailable.Released "An acquired mutex must be released."
+
+    $launcherMetadataPath = Join-Path $runtimeDirectory "launcher-watch.pid.json"
+    $launcherStarts = [System.Collections.Generic.List[string]]::new()
+    $launcherCreation = [datetime]::SpecifyKind([datetime]"2026-08-24T02:03:04", [System.DateTimeKind]::Utc)
+    $launcherState = [pscustomobject]@{ Process = $null }
+    $launcherProcessLookup = {
+        param($processId)
+        $launcherState.Process
+    }
+    $launcherProcessList = { @() }
+    $launcherMutex = [pscustomobject]@{ Released = $false }
+    $launcherMutex | Add-Member -MemberType ScriptMethod -Name WaitOne -Value { param($timeout) $true }
+    $launcherMutex | Add-Member -MemberType ScriptMethod -Name ReleaseMutex -Value { $this.Released = $true }
+    $launcherMutex | Add-Member -MemberType ScriptMethod -Name Dispose -Value { }
+    $firstLaunch = Start-WorkspaceRecordingWatch -WorkspaceRoot $root -MetadataPath $launcherMetadataPath -ProcessListAction $launcherProcessList -ProcessLookupAction $launcherProcessLookup -MutexFactoryAction { param($name) $launcherMutex } -StartProcessAction {
+        param($filePath, $arguments)
+        $launcherStarts.Add("$filePath|$arguments")
+        $launcherState.Process = [pscustomobject]@{
+            ProcessId = 777
+            ExecutablePath = $powerShellExecutable
+            CreationDate = $launcherCreation
+            CommandLine = "`"$powerShellExecutable`" -NoProfile -ExecutionPolicy Bypass -File `"$expectedScript`" -WorkspaceRoot `"$root`""
+        }
+        [pscustomobject]@{ Id = 777 }
+    }
+    Assert-True $firstLaunch.Started "The common launcher should start the watcher when no owned process exists."
+    Assert-Equal $launcherStarts.Count 1 "The common launcher should issue one hidden watcher launch."
+    Assert-True ($launcherStarts[0] -like "powershell.exe|-NoProfile -ExecutionPolicy Bypass -File *") "The common launcher should start only the watcher with the expected PowerShell arguments."
+    $secondLaunch = Start-WorkspaceRecordingWatch -WorkspaceRoot $root -MetadataPath $launcherMetadataPath -ProcessListAction $launcherProcessList -ProcessLookupAction $launcherProcessLookup -MutexFactoryAction { param($name) $launcherMutex } -StartProcessAction { throw "duplicate launch" }
+    Assert-True (-not $secondLaunch.Started) "The common launcher should reuse owned PID metadata under the same mutex."
+    Assert-Equal $launcherStarts.Count 1 "A second caller must not bypass metadata or start a duplicate watcher."
+    $storedLauncherMetadata = Get-Content -LiteralPath $launcherMetadataPath -Raw | ConvertFrom-Json
+    Assert-Equal $storedLauncherMetadata.CreationTime (ConvertTo-RecordingWatchCreationTime -CreationTime $launcherCreation) "The shared launcher must persist the process creation time."
+
+    $devScript = Get-Content -LiteralPath $devScriptPath -Raw
+    $registrationScript = Get-Content -LiteralPath $registrationScriptPath -Raw
+    Assert-True ($devScript -match 'start-recording-watch\.ps1') "Development startup must invoke the common launcher."
+    Assert-True ($registrationScript -match 'start-recording-watch\.ps1') "The scheduled task action must target the common launcher."
+    Assert-True (-not ($registrationScript -match 'Join-Path \$workspace "scripts\\\\recording-watch\.ps1"')) "The scheduled task must not invoke recording-watch.ps1 directly."
 
     Write-Host "recording-watch tests passed"
 } finally {

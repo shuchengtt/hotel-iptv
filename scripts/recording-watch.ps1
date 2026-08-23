@@ -282,15 +282,8 @@ function Invoke-WithRecordingWatchStartupMutex {
         [scriptblock]$MutexFactoryAction
     )
 
-    $workspace = Get-CanonicalLiteralPath -Path $WorkspaceRoot
-    if ($null -eq $workspace) { throw "Cannot acquire the watcher mutex for an unresolved workspace." }
-    $sha256 = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $suffix = ([System.BitConverter]::ToString($sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($workspace)))).Replace("-", "")
-    } finally {
-        $sha256.Dispose()
-    }
-    $mutexName = "Local\\IPTV-RecordingWatch-" + $suffix.Substring(0, 16)
+    $mutexName = Get-RecordingWatchStartupMutexName -WorkspaceRoot $WorkspaceRoot
+    if ($null -eq $mutexName) { throw "Cannot acquire the watcher mutex for an unresolved workspace." }
     if ($null -eq $MutexFactoryAction) { $MutexFactoryAction = { param($name) [System.Threading.Mutex]::new($false, $name) } }
     $mutex = & $MutexFactoryAction $mutexName
     $acquired = $false
@@ -305,6 +298,97 @@ function Invoke-WithRecordingWatchStartupMutex {
     } finally {
         if ($acquired) { $mutex.ReleaseMutex() }
         if ($null -ne $mutex -and $mutex -is [System.IDisposable]) { $mutex.Dispose() }
+    }
+}
+
+function Get-RecordingWatchStartupMutexName {
+    param([Parameter(Mandatory)] [string]$WorkspaceRoot)
+
+    $workspace = Get-CanonicalLiteralPath -Path $WorkspaceRoot
+    if ($null -eq $workspace) { return $null }
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $suffix = ([System.BitConverter]::ToString($sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($workspace)))).Replace("-", "")
+    } finally {
+        $sha256.Dispose()
+    }
+    return "Local\IPTV-RecordingWatch-" + $suffix.Substring(0, 16)
+}
+
+function Start-WorkspaceRecordingWatch {
+    param(
+        [Parameter(Mandatory)] [string]$WorkspaceRoot,
+        [string]$MetadataPath,
+        [scriptblock]$ProcessListAction,
+        [scriptblock]$ProcessLookupAction,
+        [scriptblock]$StartProcessAction,
+        [scriptblock]$StopProcessAction,
+        [scriptblock]$MutexFactoryAction
+    )
+
+    $workspace = Get-CanonicalLiteralPath -Path $WorkspaceRoot
+    if ($null -eq $workspace) { throw "Recording watcher workspace could not be resolved." }
+    $watcherScript = Get-CanonicalLiteralPath -Path (Join-Path $workspace "scripts\recording-watch.ps1")
+    if ($null -eq $watcherScript) { throw "Recording watcher script could not be resolved." }
+    if ([string]::IsNullOrWhiteSpace($MetadataPath)) { $MetadataPath = Join-Path $workspace ".runtime\recording-watch.pid.json" }
+    $metadataDirectory = Split-Path -Parent $MetadataPath
+    [System.IO.Directory]::CreateDirectory($metadataDirectory) | Out-Null
+
+    if ($null -eq $ProcessListAction) { $ProcessListAction = { Get-CimInstance Win32_Process } }
+    if ($null -eq $ProcessLookupAction) { $ProcessLookupAction = { param($id) Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue } }
+    if ($null -eq $StartProcessAction) {
+        $StartProcessAction = { param($filePath, $arguments) Start-Process -FilePath $filePath -ArgumentList $arguments -WindowStyle Hidden -PassThru }
+    }
+    if ($null -eq $StopProcessAction) { $StopProcessAction = { param($id) Stop-Process -Id $id -ErrorAction SilentlyContinue } }
+
+    return Invoke-WithRecordingWatchStartupMutex -WorkspaceRoot $workspace -MutexFactoryAction $MutexFactoryAction -Action {
+        $existing = $null
+        if (Test-Path -LiteralPath $MetadataPath -PathType Leaf) {
+            try { $existing = Get-Content -LiteralPath $MetadataPath -Raw | ConvertFrom-Json } catch { $existing = $null }
+        }
+        $watcherRunning = $null -ne $existing -and $null -ne $existing.CreationTime -and (Test-RecordingWatchProcessOwnership -ProcessId ([int]$existing.ProcessId) -WorkspaceRoot $workspace -ScriptPath $watcherScript -ExpectedCreationTime $existing.CreationTime -ProcessLookupAction $ProcessLookupAction)
+        if (-not $watcherRunning) {
+            $runningWatcher = @(& $ProcessListAction) | Where-Object {
+                Test-RecordingWatchProcessDetails -Process $_ -WorkspaceRoot $workspace -ScriptPath $watcherScript
+            } | Select-Object -First 1
+            if ($null -ne $runningWatcher) {
+                $existing = [pscustomobject]@{
+                    ProcessId = $runningWatcher.ProcessId
+                    CreationTime = ConvertTo-RecordingWatchCreationTime -CreationTime $runningWatcher.CreationDate
+                }
+                $watcherRunning = $null -ne $existing.CreationTime
+            }
+        }
+        $started = $false
+        if (-not $watcherRunning) {
+            if (Test-Path -LiteralPath $MetadataPath -PathType Leaf) { Remove-Item -LiteralPath $MetadataPath -Force }
+            $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -WorkspaceRoot "{1}"' -f $watcherScript, $workspace
+            $watcher = & $StartProcessAction "powershell.exe" $arguments
+            if ($null -eq $watcher -or $null -eq $watcher.Id) { throw "Watcher start did not return a process ID." }
+
+            $createdProcess = $null
+            for ($attempt = 0; $attempt -lt 20 -and $null -eq $createdProcess; $attempt++) {
+                $candidate = & $ProcessLookupAction ([int]$watcher.Id)
+                if ($null -ne $candidate -and $null -ne (ConvertTo-RecordingWatchCreationTime -CreationTime $candidate.CreationDate)) { $createdProcess = $candidate } else { Start-Sleep -Milliseconds 100 }
+            }
+            if ($null -eq $createdProcess) {
+                & $StopProcessAction ([int]$watcher.Id)
+                throw "Watcher process creation time could not be read; the process was stopped."
+            }
+            $existing = [pscustomobject]@{
+                ProcessId = [int]$watcher.Id
+                CreationTime = ConvertTo-RecordingWatchCreationTime -CreationTime $createdProcess.CreationDate
+            }
+            $started = $true
+        }
+
+        [pscustomobject]@{
+            ProcessId = $existing.ProcessId
+            CreationTime = $existing.CreationTime
+            WorkspaceRoot = $workspace
+            ScriptPath = $watcherScript
+        } | ConvertTo-Json | Set-Content -LiteralPath $MetadataPath -Encoding UTF8
+        return [pscustomobject]@{ Started = $started; ProcessId = $existing.ProcessId; MetadataPath = $MetadataPath }
     }
 }
 

@@ -81,3 +81,29 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/recording-watch.test
 New coverage rejects a substring watcher-path impostor, a non-PowerShell executable, a different workspace argument, and a creation-time mismatch. It also verifies start and stop Compose failures persist/report their errors, retain the previous state, and retry on the next poll.
 
 All changed scripts parsed successfully. The non-destructive status check again performed no lifecycle action; it reported the watcher/disk/current Compose services unavailable and exited `1`, while the separate HTTP and RTSP listeners remained reachable.
+
+## Fix Round 2
+
+### Exact Mutex Namespace
+
+- Extracted `Get-RecordingWatchStartupMutexName()` and changed the actual named-mutex value to `Local\IPTV-RecordingWatch-<hash>`. In PowerShell, backslash is literal, so the source now supplies exactly one namespace separator.
+- Added a factory-seam test that captures the exact name passed to the mutex constructor and verifies it has one `Local\` separator, the expected workspace hash, and one factory invocation.
+
+### Shared Singleton Launcher
+
+- Added `scripts/start-recording-watch.ps1`, a dedicated launcher that starts no Compose services and only invokes the shared watcher singleton routine.
+- Moved mutex acquisition, owned-process metadata validation/discovery, hidden watcher launch, creation-time capture, and PID metadata write into `Start-WorkspaceRecordingWatch()` in `scripts/recording-watch.ps1`.
+- `scripts/dev.ps1` invokes the launcher after the normal development stack startup. `scripts/register-recording-watch-task.ps1` now validates and schedules the same launcher, never `recording-watch.ps1` directly. Scheduled-task registration remains explicit and idempotent.
+
+### Regression Evidence
+
+The expanded test first failed because the mutex-name helper did not exist. After the shared launcher was added:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/recording-watch.tests.ps1
+# recording-watch tests passed
+```
+
+The launcher test injects its process list, process lookup, hidden start delegate, and mutex factory. It confirms the first caller writes creation-time metadata and a second caller using the same workspace metadata does not issue a duplicate launch. Static checks confirm both development and scheduled startup target `start-recording-watch.ps1` and that the task action does not target the watcher directly.
+
+All relevant scripts parsed successfully. The non-destructive status command again reported the current watcher/disk/Compose services unavailable and exited `1`; the existing separate HTTP and RTSP listeners remained reachable.

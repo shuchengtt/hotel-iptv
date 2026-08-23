@@ -35,57 +35,8 @@ try {
     }
     docker compose up -d --build api nginx
     if ($LASTEXITCODE -ne 0) { throw "应用服务启动失败。" }
-    $watcherScript = Join-Path $PSScriptRoot "recording-watch.ps1"
-    $runtimeDirectory = Join-Path $root ".runtime"
-    $watcherMetadataPath = Join-Path $runtimeDirectory "recording-watch.pid.json"
-    [System.IO.Directory]::CreateDirectory($runtimeDirectory) | Out-Null
-    . $watcherScript
-    Invoke-WithRecordingWatchStartupMutex -WorkspaceRoot $root -Action {
-        $existing = $null
-        if (Test-Path -LiteralPath $watcherMetadataPath -PathType Leaf) {
-            try { $existing = Get-Content -LiteralPath $watcherMetadataPath -Raw | ConvertFrom-Json } catch { $existing = $null }
-        }
-        $watcherRunning = $null -ne $existing -and $null -ne $existing.CreationTime -and (Test-RecordingWatchProcessOwnership -ProcessId ([int]$existing.ProcessId) -WorkspaceRoot $root -ScriptPath $watcherScript -ExpectedCreationTime $existing.CreationTime)
-        if (-not $watcherRunning) {
-            $runningWatcher = Get-CimInstance Win32_Process | Where-Object {
-                Test-RecordingWatchProcessDetails -Process $_ -WorkspaceRoot $root -ScriptPath $watcherScript
-            } | Select-Object -First 1
-            if ($null -ne $runningWatcher) {
-                $existing = [pscustomobject]@{
-                    ProcessId = $runningWatcher.ProcessId
-                    CreationTime = ConvertTo-RecordingWatchCreationTime -CreationTime $runningWatcher.CreationDate
-                }
-                $watcherRunning = $null -ne $existing.CreationTime
-            }
-        }
-        if (-not $watcherRunning) {
-            if (Test-Path -LiteralPath $watcherMetadataPath -PathType Leaf) { Remove-Item -LiteralPath $watcherMetadataPath -Force }
-            $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -WorkspaceRoot "{1}"' -f $watcherScript, $root
-            $watcher = Start-Process -FilePath "powershell.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru
-            $createdProcess = $null
-            for ($attempt = 0; $attempt -lt 20 -and $null -eq $createdProcess; $attempt++) {
-                $candidate = Get-CimInstance Win32_Process -Filter "ProcessId = $($watcher.Id)" -ErrorAction SilentlyContinue
-                if ($null -ne $candidate -and $null -ne (ConvertTo-RecordingWatchCreationTime -CreationTime $candidate.CreationDate)) { $createdProcess = $candidate } else { Start-Sleep -Milliseconds 100 }
-            }
-            if ($null -eq $createdProcess) {
-                Stop-Process -Id $watcher.Id -ErrorAction SilentlyContinue
-                throw "Watcher process creation time could not be read; the process was stopped."
-            }
-            $existing = [pscustomobject]@{
-                ProcessId = $watcher.Id
-                CreationTime = ConvertTo-RecordingWatchCreationTime -CreationTime $createdProcess.CreationDate
-            }
-            Write-Host "录像磁盘监控已启动。"
-        } else {
-            Write-Host "录像磁盘监控已在运行。"
-        }
-        [pscustomobject]@{
-            ProcessId = $existing.ProcessId
-            CreationTime = $existing.CreationTime
-            WorkspaceRoot = $root
-            ScriptPath = $watcherScript
-        } | ConvertTo-Json | Set-Content -LiteralPath $watcherMetadataPath -Encoding UTF8
-    }
+    $watcherLauncher = Join-Path $PSScriptRoot "start-recording-watch.ps1"
+    & $watcherLauncher -WorkspaceRoot $root
     Write-Host "IPTV 服务已启动：http://localhost:8080"
 } finally {
     Pop-Location
