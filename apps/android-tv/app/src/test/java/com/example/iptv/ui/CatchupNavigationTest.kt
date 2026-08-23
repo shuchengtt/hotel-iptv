@@ -44,6 +44,14 @@ class CatchupNavigationTest {
     }
 
     @Test
+    fun `picker vertical navigation orders date hour and minute`() {
+        assertEquals(CatchupSelector.HOUR, nextCatchupSelector(CatchupSelector.DATE, 1))
+        assertEquals(CatchupSelector.MINUTE, nextCatchupSelector(CatchupSelector.HOUR, 1))
+        assertEquals(CatchupSelector.HOUR, nextCatchupSelector(CatchupSelector.MINUTE, -1))
+        assertEquals(CatchupSelector.DATE, nextCatchupSelector(CatchupSelector.HOUR, -1))
+    }
+
+    @Test
     fun `catchup controls use stable dimensions at television resolutions`() {
         assertTrue(catchupControlLayoutFits(1280, 720))
         assertTrue(catchupControlLayoutFits(1920, 1080))

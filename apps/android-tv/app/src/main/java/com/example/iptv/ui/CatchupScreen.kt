@@ -3,6 +3,7 @@ package com.example.iptv.ui
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,7 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +32,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -62,6 +64,7 @@ fun CatchupScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyFocus = remember { FocusRequester() }
+    val videoFocus = remember { FocusRequester() }
     val dateFocus = remember { FocusRequester() }
     val controller = remember(channels, startChannelId, repository, engineFactory) {
         CatchupPlayerController(
@@ -118,8 +121,8 @@ fun CatchupScreen(
                 when (event.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_DPAD_LEFT -> if (controlsHaveFocus) return@onPreviewKeyEvent false else controller.seekBySeconds(-30)
                     KeyEvent.KEYCODE_DPAD_RIGHT -> if (controlsHaveFocus) return@onPreviewKeyEvent false else controller.seekBySeconds(30)
-                    KeyEvent.KEYCODE_DPAD_UP -> controller.channelUp()
-                    KeyEvent.KEYCODE_DPAD_DOWN -> controller.channelDown()
+                    KeyEvent.KEYCODE_DPAD_UP -> if (controlsHaveFocus) return@onPreviewKeyEvent false else controller.channelUp()
+                    KeyEvent.KEYCODE_DPAD_DOWN -> if (controlsHaveFocus) return@onPreviewKeyEvent false else controller.channelDown()
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (controlsHaveFocus) return@onPreviewKeyEvent false else controller.togglePlayPause()
                     KeyEvent.KEYCODE_BACK -> {
                         controller.release()
@@ -142,15 +145,36 @@ fun CatchupScreen(
             update = { it.player = activePlayer },
             modifier = Modifier.fillMaxSize(),
         )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusRequester(videoFocus)
+                .focusable()
+                .clickable { videoFocus.requestFocus() }
+                .testTag("catchup-video-surface"),
+        )
         Column(
-            modifier = Modifier.align(Alignment.TopStart).background(Color(0xCC101418)).padding(20.dp),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth(0.72f)
+                .widthIn(max = 720.dp)
+                .background(Color(0xCC101418))
+                .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text("回看 · ${state.channel.number}  ${state.channel.name}", color = Color.White, fontSize = 24.sp)
+            Text(
+                "回看 · ${state.channel.number}  ${state.channel.name}",
+                color = Color.White,
+                fontSize = 24.sp,
+                maxLines = 2,
+                modifier = Modifier.fillMaxWidth().testTag("catchup-channel-title"),
+            )
             Text(
                 displayTime?.let(::formatCatchupLocalTime) ?: state.playbackTime?.let(::formatCatchupLocalTime) ?: "正在加载录像",
                 color = Color(0xFFD5DBDF),
                 fontSize = 18.sp,
+                maxLines = 1,
+                modifier = Modifier.fillMaxWidth().testTag("catchup-playback-time"),
             )
         }
         CatchupControls(
@@ -185,8 +209,21 @@ private fun CatchupControls(
     modifier: Modifier = Modifier,
     dateFocus: FocusRequester,
 ) {
+    val hourFocus = remember { FocusRequester() }
+    val minuteFocus = remember { FocusRequester() }
+    val navigateSelector: (CatchupSelector) -> Unit = { target ->
+        when (target) {
+            CatchupSelector.DATE -> dateFocus.requestFocus()
+            CatchupSelector.HOUR -> hourFocus.requestFocus()
+            CatchupSelector.MINUTE -> minuteFocus.requestFocus()
+        }
+    }
     Column(
-        modifier = modifier.fillMaxWidth().background(Color(0xD9101418)).padding(horizontal = 20.dp, vertical = 14.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0xD9101418))
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .testTag("catchup-controls"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -209,6 +246,8 @@ private fun CatchupControls(
                 label = { catchupDateLabel(it, reference) },
                 onSelect = onSelectTime,
                 initialFocus = dateFocus,
+                selector = CatchupSelector.DATE,
+                onVerticalNavigation = navigateSelector,
             )
             Text("小时", color = Color(0xFFD5DBDF), fontSize = 15.sp)
             CatchupPickerRow(
@@ -216,12 +255,17 @@ private fun CatchupControls(
                 selected = selected,
                 label = { "%02d 时".format(it.atZone(CATCHUP_ZONE).hour) },
                 onSelect = onSelectTime,
+                initialFocus = hourFocus,
+                selector = CatchupSelector.HOUR,
+                onVerticalNavigation = navigateSelector,
             )
             Text("分钟", color = Color(0xFFD5DBDF), fontSize = 15.sp)
             CatchupMinuteRow(
                 options = selectedHour?.let { catchupMinuteOptions(it, availableMinutes.toSet()) }.orEmpty(),
                 selected = selected,
                 onSelect = onSelectTime,
+                initialFocus = minuteFocus,
+                onVerticalNavigation = navigateSelector,
             )
         }
         when (state) {
@@ -247,15 +291,47 @@ private fun CatchupMinuteRow(
     options: List<CatchupMinuteOption>,
     selected: Instant?,
     onSelect: (Instant) -> Unit,
+    initialFocus: FocusRequester,
+    onVerticalNavigation: (CatchupSelector) -> Unit,
 ) {
+    val initialFocusIndex = initialCatchupMinuteFocus(options.map { it.time }, options.filter { it.enabled }.map { it.time }.toSet())
+    val focusRequesters = remember(options, initialFocus) {
+        List(options.size) { index -> if (index == initialFocusIndex) initialFocus else FocusRequester() }
+    }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        items(options, key = { it.time.toEpochMilli() }) { option ->
+        itemsIndexed(options, key = { _, option -> option.time.toEpochMilli() }) { index, option ->
             Button(
                 onClick = { onSelect(option.time) },
                 enabled = option.enabled,
-                modifier = Modifier.widthIn(min = 72.dp, max = 88.dp).heightIn(min = 48.dp).tvFocusBorder(
-                    if (selected?.truncatedTo(java.time.temporal.ChronoUnit.MINUTES) == option.time) Color.White else TvFocusColor,
-                ),
+                modifier = Modifier
+                    .focusRequester(focusRequesters[index])
+                    .onPreviewKeyEvent { event ->
+                        when {
+                            event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN -> false
+                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP -> {
+                                onVerticalNavigation(nextCatchupSelector(CatchupSelector.MINUTE, -1))
+                                true
+                            }
+                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> true
+                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                                event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                val target = nextEnabledCatchupMinute(
+                                    index,
+                                    if (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1,
+                                    options.map { it.time },
+                                    options.filter { it.enabled }.map { it.time }.toSet(),
+                                )
+                                if (target != index) focusRequesters[target].requestFocus()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    .widthIn(min = 72.dp, max = 88.dp)
+                    .heightIn(min = 48.dp)
+                    .tvFocusBorder(
+                        if (selected?.truncatedTo(java.time.temporal.ChronoUnit.MINUTES) == option.time) Color.White else TvFocusColor,
+                    ),
             ) {
                 Text(
                     "%02d 分".format(option.time.atZone(CATCHUP_ZONE).minute),
@@ -275,19 +351,38 @@ private fun CatchupPickerRow(
     onSelect: (Instant) -> Unit,
     initialFocus: FocusRequester? = null,
     initialFocusIndex: Int = 0,
+    selector: CatchupSelector,
+    onVerticalNavigation: (CatchupSelector) -> Unit,
 ) {
+    val focusRequesters = remember(values, initialFocus, initialFocusIndex) {
+        List(values.size) { index -> if (index == initialFocusIndex && initialFocus != null) initialFocus else FocusRequester() }
+    }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        items(values, key = { it.toEpochMilli() }) { value ->
+        itemsIndexed(values, key = { _, value -> value.toEpochMilli() }) { index, value ->
             Button(
                 onClick = { onSelect(value) },
                 modifier = Modifier
-                    .then(
-                        if (initialFocus != null && values.indexOf(value) == initialFocusIndex) {
-                            Modifier.focusRequester(initialFocus)
-                        } else {
-                            Modifier
-                        },
-                    )
+                    .focusRequester(focusRequesters[index])
+                    .onPreviewKeyEvent { event ->
+                        when {
+                            event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN -> false
+                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP -> {
+                                onVerticalNavigation(nextCatchupSelector(selector, -1))
+                                true
+                            }
+                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                onVerticalNavigation(nextCatchupSelector(selector, 1))
+                                true
+                            }
+                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                                event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                val direction = if (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
+                                focusRequesters[(index + direction + values.size) % values.size].requestFocus()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
                     .widthIn(min = 88.dp, max = 132.dp)
                     .heightIn(min = 48.dp)
                     .tvFocusBorder(if (selected == value) Color.White else TvFocusColor),
@@ -334,6 +429,14 @@ internal fun catchupMinuteOptions(selectedHour: Instant, enabled: Set<Instant>):
 
 internal fun initialCatchupMinuteFocus(minutes: List<Instant>, enabled: Set<Instant>): Int =
     minutes.indexOfFirst { it in enabled }
+
+internal enum class CatchupSelector { DATE, HOUR, MINUTE }
+
+internal fun nextCatchupSelector(current: CatchupSelector, direction: Int): CatchupSelector = when (current) {
+    CatchupSelector.DATE -> if (direction > 0) CatchupSelector.HOUR else CatchupSelector.DATE
+    CatchupSelector.HOUR -> if (direction > 0) CatchupSelector.MINUTE else CatchupSelector.DATE
+    CatchupSelector.MINUTE -> if (direction < 0) CatchupSelector.HOUR else CatchupSelector.MINUTE
+}
 
 internal fun nextEnabledCatchupMinute(
     currentIndex: Int,

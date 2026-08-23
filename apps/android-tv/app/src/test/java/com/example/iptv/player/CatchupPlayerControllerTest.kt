@@ -52,6 +52,7 @@ class CatchupPlayerControllerTest {
         val engine = FakeCatchupEngine()
         val controller = controller(repository, engine)
         advanceUntilIdle()
+        engine.listener.onReady()
 
         controller.togglePlayPause()
         assertEquals(1, engine.pauseCount)
@@ -80,13 +81,51 @@ class CatchupPlayerControllerTest {
         assertEquals("https://iptv.local/c1/second.mp4", engine.preparedUrl)
         engine.listener.onEnded()
         assertEquals(CatchupPlaybackStatus.GAP, controller.state.value.status)
+        assertEquals(1, engine.pauseCount)
         assertEquals(start.plusSeconds(90), controller.state.value.nextAvailableStart)
 
         controller.selectTime(start.plusSeconds(90))
         advanceUntilIdle()
         engine.listener.onEnded()
         assertEquals(CatchupPlaybackStatus.LATEST, controller.state.value.status)
+        assertEquals(2, engine.pauseCount)
         assertEquals(start.plusSeconds(120), controller.state.value.playbackTime)
+    }
+
+    @Test
+    fun `seek into a gap pauses immediately and cannot resume stale media`() = runTest {
+        val engine = FakeCatchupEngine()
+        val controller = controller(FakeCatchupRepository(start), engine)
+        advanceUntilIdle()
+
+        controller.seekBySeconds(60)
+
+        assertEquals(CatchupPlaybackStatus.GAP, controller.state.value.status)
+        assertEquals(1, engine.pauseCount)
+        assertFalse(engine.isPlaying)
+        controller.togglePlayPause()
+        assertEquals(1, engine.pauseCount)
+        assertEquals(0, engine.playCount)
+        assertEquals(CatchupPlaybackStatus.GAP, controller.state.value.status)
+    }
+
+    @Test
+    fun `seek to latest pauses immediately and cannot resume stale media`() = runTest {
+        val engine = FakeCatchupEngine()
+        val controller = controller(FakeCatchupRepository(start), engine)
+        advanceUntilIdle()
+        controller.selectTime(start.plusSeconds(90))
+        advanceUntilIdle()
+
+        controller.seekBySeconds(30)
+
+        assertEquals(CatchupPlaybackStatus.LATEST, controller.state.value.status)
+        assertEquals(1, engine.pauseCount)
+        assertFalse(engine.isPlaying)
+        controller.togglePlayPause()
+        assertEquals(1, engine.pauseCount)
+        assertEquals(0, engine.playCount)
+        assertEquals(CatchupPlaybackStatus.LATEST, controller.state.value.status)
     }
 
     @Test

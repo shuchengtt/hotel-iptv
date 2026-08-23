@@ -169,13 +169,17 @@ class CatchupPlayerController(
 
     fun togglePlayPause() {
         if (released) return
-        if (engine.isPlaying) {
-            updateDisplayTime(playbackTime())
-            engine.pause()
-            mutableState.value = mutableState.value.copy(status = CatchupPlaybackStatus.PAUSED)
-        } else {
-            engine.play()
-            mutableState.value = mutableState.value.copy(status = CatchupPlaybackStatus.PLAYING)
+        when (mutableState.value.status) {
+            CatchupPlaybackStatus.PLAYING -> {
+                updateDisplayTime(playbackTime())
+                engine.pause()
+                mutableState.value = mutableState.value.copy(status = CatchupPlaybackStatus.PAUSED)
+            }
+            CatchupPlaybackStatus.PAUSED -> {
+                engine.play()
+                mutableState.value = mutableState.value.copy(status = CatchupPlaybackStatus.PLAYING)
+            }
+            else -> Unit
         }
     }
 
@@ -186,20 +190,10 @@ class CatchupPlayerController(
         when (val result = CatchupTimeline.seek(position, seconds, ranges)) {
             is CatchupSeekResult.Position -> loadManifest(result.time)
             is CatchupSeekResult.Gap -> {
-                updateDisplayTime(position)
-                mutableState.value = current.copy(
-                    playbackTime = position,
-                    nextAvailableStart = result.nextAvailableStart,
-                    status = CatchupPlaybackStatus.GAP,
-                )
+                enterGap(current, position, result.nextAvailableStart)
             }
             is CatchupSeekResult.Latest -> {
-                updateDisplayTime(result.time)
-                mutableState.value = current.copy(
-                    playbackTime = result.time,
-                    nextAvailableStart = null,
-                    status = CatchupPlaybackStatus.LATEST,
-                )
+                enterLatest(current, result.time)
             }
         }
     }
@@ -311,7 +305,18 @@ class CatchupPlayerController(
 
     private fun activateManifest(availability: CatchupRanges, manifest: CatchupManifest, requestedTime: Instant) {
         val blockIndex = manifest.blocks.indexOfFirst { requestedTime >= it.start && requestedTime < it.end }
-            .takeIf { it >= 0 } ?: 0
+        if (blockIndex < 0) {
+            if (requestedTime >= manifest.latest) {
+                enterLatest(mutableState.value.copy(availability = availability), manifest.latest)
+            } else {
+                enterGap(
+                    mutableState.value.copy(availability = availability),
+                    requestedTime,
+                    manifest.nextAvailableStart,
+                )
+            }
+            return
+        }
         currentBlockIndex = blockIndex
         val block = manifest.blocks[blockIndex]
         val positionMs = Duration.between(block.start, requestedTime).toMillis().coerceAtLeast(0L)
@@ -348,24 +353,32 @@ class CatchupPlayerController(
                 engine.prepare(transition.block.url, 0L)
             }
             is CatchupBlockTransition.Gap -> {
-                engine.pause()
-                mutableState.value = state.copy(
-                    playbackTime = manifest.blocks[currentBlockIndex].end,
-                    nextAvailableStart = transition.nextAvailableStart,
-                    status = CatchupPlaybackStatus.GAP,
-                )
-                updateDisplayTime(manifest.blocks[currentBlockIndex].end)
+                enterGap(state, manifest.blocks[currentBlockIndex].end, transition.nextAvailableStart)
             }
             is CatchupBlockTransition.Latest -> {
-                engine.pause()
-                mutableState.value = state.copy(
-                    playbackTime = transition.time,
-                    nextAvailableStart = null,
-                    status = CatchupPlaybackStatus.LATEST,
-                )
-                updateDisplayTime(transition.time)
+                enterLatest(state, transition.time)
             }
         }
+    }
+
+    private fun enterGap(state: CatchupPlayerState, time: Instant, nextAvailableStart: Instant?) {
+        engine.pause()
+        mutableState.value = state.copy(
+            playbackTime = time,
+            nextAvailableStart = nextAvailableStart,
+            status = CatchupPlaybackStatus.GAP,
+        )
+        updateDisplayTime(time)
+    }
+
+    private fun enterLatest(state: CatchupPlayerState, time: Instant) {
+        engine.pause()
+        mutableState.value = state.copy(
+            playbackTime = time,
+            nextAvailableStart = null,
+            status = CatchupPlaybackStatus.LATEST,
+        )
+        updateDisplayTime(time)
     }
 
     private fun nextRequestVersion(): Long {
