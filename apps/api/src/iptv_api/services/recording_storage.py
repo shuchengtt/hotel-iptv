@@ -129,8 +129,8 @@ class DescriptorAnchoredRemoval:
                     pass
 
 
-class WindowsPathRemoval:
-    """Windows test fallback; production containers always use descriptor removal."""
+class UnsupportedRemoval:
+    """Unsupported platforms fail closed instead of deleting by mutable pathname."""
 
     def unlink(
         self,
@@ -139,7 +139,15 @@ class WindowsPathRemoval:
         channel_parts: tuple[str, ...],
         filename: str,
     ) -> None:
-        root.joinpath(*channel_parts, filename).unlink()
+        raise RecordingStorageError("当前平台不支持安全录像删除")
+
+
+def descriptor_anchored_removal_available() -> bool:
+    return (
+        os.name == "posix"
+        and hasattr(os, "O_DIRECTORY")
+        and hasattr(os, "O_NOFOLLOW")
+    )
 
 
 class RecordingStorage:
@@ -155,7 +163,9 @@ class RecordingStorage:
         self._disk_usage = disk_usage
         self._writable = writable or (lambda path: os.access(path, os.W_OK))
         self._removal = removal or (
-            DescriptorAnchoredRemoval() if os.name == "posix" else WindowsPathRemoval()
+            DescriptorAnchoredRemoval()
+            if descriptor_anchored_removal_available()
+            else UnsupportedRemoval()
         )
 
     def channel_directory(self, channel: str) -> Path:

@@ -15,6 +15,11 @@ def write_segment(root, channel, timestamp, size=1):
     return path
 
 
+class TestRemoval:
+    def unlink(self, *, root, channel_parts, filename) -> None:
+        root.joinpath(*channel_parts, filename).unlink()
+
+
 def test_storage_status_uses_injected_disk_usage_and_pause_threshold(tmp_path) -> None:
     from iptv_api.services.recording_storage import RecordingStorage
 
@@ -74,7 +79,7 @@ def test_cleanup_keeps_each_channel_newest_segment_and_applies_filters(tmp_path)
     other = write_segment(tmp_path, "sports", datetime(2026, 8, 24, 8), 6)
     active_sports = write_segment(tmp_path, "sports", datetime(2026, 8, 24, 9), 7)
 
-    result = RecordingStorage(tmp_path).cleanup(
+    result = RecordingStorage(tmp_path, removal=TestRemoval()).cleanup(
         channels=["news"], cutoff=datetime(2026, 8, 24, 8, 30, tzinfo=UTC)
     )
 
@@ -93,7 +98,9 @@ def test_emergency_cleanup_removes_oldest_finalized_segments_until_margin(tmp_pa
     active_news = write_segment(tmp_path, "news", datetime(2026, 8, 24, 9), 11)
     active_sports = write_segment(tmp_path, "sports", datetime(2026, 8, 24, 9), 13)
     storage = RecordingStorage(
-        tmp_path, disk_usage=lambda _: DiskUsage(100, 90, 10)
+        tmp_path,
+        disk_usage=lambda _: DiskUsage(100, 90, 10),
+        removal=TestRemoval(),
     )
 
     result = storage.emergency_cleanup(target_free_bytes=20)
@@ -132,7 +139,7 @@ def test_missing_unwritable_malformed_and_disappearing_files_return_stable_resul
         return original_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(type(segment), "unlink", disappears)
-    result = RecordingStorage(tmp_path).cleanup(channels=["news"])
+    result = RecordingStorage(tmp_path, removal=TestRemoval()).cleanup(channels=["news"])
 
     assert result.deleted_paths == []
     assert result.skipped_active_paths == ["news/" + active.name]
@@ -212,3 +219,26 @@ def test_cleanup_delegates_deletion_to_the_anchored_removal_primitive(tmp_path) 
     assert result.deleted_paths == ["news/" + old.name]
     assert result.skipped_active_paths == ["news/" + active.name]
     assert removal.calls == [(tmp_path.resolve(), ("news",), old.name)]
+
+
+def test_default_unsupported_removal_refuses_cleanup_and_leaves_file_intact(
+    tmp_path, monkeypatch
+) -> None:
+    import iptv_api.services.recording_storage as storage_module
+    from iptv_api.services.recording_storage import RecordingStorage
+
+    old = write_segment(tmp_path, "news", datetime(2026, 8, 24, 8), 3)
+    active = write_segment(tmp_path, "news", datetime(2026, 8, 24, 9), 4)
+    monkeypatch.setattr(
+        storage_module,
+        "descriptor_anchored_removal_available",
+        lambda: False,
+        raising=False,
+    )
+
+    result = RecordingStorage(tmp_path).cleanup(channels=["news"])
+
+    assert result.deleted_paths == []
+    assert result.reclaimed_bytes == 0
+    assert result.skipped_active_paths == ["news/" + active.name]
+    assert old.exists()

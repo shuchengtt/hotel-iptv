@@ -82,9 +82,13 @@ def test_manager_cleanup_returns_normalized_deleted_and_active_paths(tmp_path, m
     import iptv_api.recording_manager as manager
     from iptv_api.services.recording_storage import RecordingStorage
 
+    class TestRemoval:
+        def unlink(self, *, root, channel_parts, filename) -> None:
+            root.joinpath(*channel_parts, filename).unlink()
+
     old = write_segment(tmp_path, "news", datetime(2026, 8, 24, 8), 3)
     active = write_segment(tmp_path, "news", datetime(2026, 8, 24, 9), 4)
-    monkeypatch.setattr(manager, "storage", RecordingStorage(tmp_path))
+    monkeypatch.setattr(manager, "storage", RecordingStorage(tmp_path, removal=TestRemoval()))
 
     response = TestClient(manager.app).post(
         "/internal/v1/cleanup",
@@ -112,3 +116,46 @@ def test_manager_cleanup_rejects_non_rfc3339_cutoff_json_values(tmp_path, monkey
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "cutoff",
+    [
+        "0",
+        "2026-08-24 08:30:00Z",
+        "2026-08-24T08:30:00",
+        "2026-08-24T08:30:00+0800",
+        "2026-08-24T08:30:00+8:00",
+        "2026-08-24T08:30:00+08:000",
+    ],
+)
+def test_manager_cleanup_rejects_non_rfc3339_cutoff_strings(tmp_path, monkeypatch, cutoff) -> None:
+    import iptv_api.recording_manager as manager
+    from iptv_api.services.recording_storage import RecordingStorage
+
+    monkeypatch.setattr(manager, "storage", RecordingStorage(tmp_path))
+
+    response = TestClient(manager.app).post(
+        "/internal/v1/cleanup",
+        json={"cutoff": cutoff},
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "cutoff",
+    [
+        "2026-08-24T08:30:00Z",
+        "2026-08-24T08:30:00.123456Z",
+        "2026-08-24T08:30:00+08:00",
+        "2026-08-24T08:30:00-08:00",
+    ],
+)
+def test_cleanup_request_accepts_rfc3339_cutoff_strings(cutoff) -> None:
+    from iptv_api.recording_manager import CleanupRequest
+
+    request = CleanupRequest(cutoff=cutoff)
+
+    assert request.cutoff is not None
+    assert request.cutoff.tzinfo is UTC

@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 
 from fastapi import FastAPI, HTTPException
@@ -16,6 +17,9 @@ from iptv_api.services.recording_storage import (
 
 storage = RecordingStorage(Settings().recordings_dir)
 app = FastAPI(title="IPTV Recording Manager", version="1.0.0")
+RFC3339_CUTOFF = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
+)
 
 
 class StorageResponse(BaseModel):
@@ -62,7 +66,9 @@ class CleanupRequest(BaseModel):
     @field_validator("cutoff", mode="before")
     @classmethod
     def require_rfc3339_cutoff(cls, value: object) -> object:
-        if value is not None and not isinstance(value, str):
+        if value is not None and (
+            not isinstance(value, str) or RFC3339_CUTOFF.fullmatch(value) is None
+        ):
             raise ValueError("截止时间必须是 RFC 3339 字符串")
         return value
 
