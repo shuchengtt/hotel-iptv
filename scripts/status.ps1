@@ -19,8 +19,12 @@ try {
         $configuredPath = Get-ConfiguredRecordingPath -WorkspaceRoot $root
         $disk = Resolve-RecordingDirectory -Path $configuredPath
         $diskOk = $disk.Available
-    } catch { $diskOk = $false }
-    Write-Host ("recording disk {0}" -f $(if ($diskOk) { "available" } else { "unavailable" }))
+        $diskState = "available"
+    } catch {
+        $diskOk = $false
+        $diskState = if ([string]::IsNullOrWhiteSpace($configuredPath)) { "not configured" } else { "unavailable" }
+    }
+    Write-Host ("recording disk {0}" -f $diskState)
 
     docker info *> $null
     if ($LASTEXITCODE -ne 0) { throw "Docker Desktop 未启动或不可用。" }
@@ -38,7 +42,8 @@ try {
         $row = $rows | Where-Object { $_.Service -eq $service } | Select-Object -First 1
         $isRecorder = $service -in $recordingServices
         $ok = $null -ne $row -and $row.State -eq "running" -and ($isRecorder -or $row.Health -eq "healthy")
-        Write-Host ("{0,-16} {1}" -f $service, $(if ($ok) { $(if ($isRecorder) { "running" } else { "healthy" }) } else { "unavailable" }))
+        $state = if ($ok) { if ($isRecorder) { "running" } else { "healthy" } } elseif ($isRecorder -and -not $diskOk) { "profile disabled" } else { "unavailable" }
+        Write-Host ("{0,-16} {1}" -f $service, $state)
         if (-not $isRecorder -and -not $ok) { $failed = $true }
     }
 
