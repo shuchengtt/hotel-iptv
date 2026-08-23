@@ -33,7 +33,11 @@ class NginxConfigTest(unittest.TestCase):
             r"resolver\s+127\.0\.0\.11\s+valid=10s\s+ipv6=off;",
         )
         self.assertIn("set $recorder_playback recorder-mediamtx:9996;", body)
-        self.assertIn("proxy_pass http://$recorder_playback/;", body)
+        self.assertIn("rewrite ^/playback/(.*)$ /$1 break;", body)
+        self.assertIn(
+            "proxy_pass http://$recorder_playback$uri$is_args$args;", body
+        )
+        self.assertNotIn("proxy_pass http://$recorder_playback/;", body)
         self.assertNotIn("proxy_pass http://recorder-mediamtx:9996", config)
         self.assertIn("proxy_http_version 1.1;", body)
         self.assertIn("proxy_buffering off;", body)
