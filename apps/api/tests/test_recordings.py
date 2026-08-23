@@ -197,7 +197,7 @@ def test_recording_gaps_clamps_to_query_window_without_bridging_a_real_gap() -> 
     ]
 
 
-def test_build_playback_blocks_clamps_retention_and_splits_only_continuous_intervals() -> None:
+def test_build_playback_blocks_clamps_retention_splits_and_stops_at_first_gap() -> None:
     now = utc("2026-08-24T12:00:00Z")
     blocks = build_playback_blocks(
         "live/cctv1",
@@ -219,16 +219,6 @@ def test_build_playback_blocks_clamps_retention_and_splits_only_continuous_inter
             utc("2026-08-24T00:30:00Z"),
             900,
             "/playback/get?path=live%2Fcctv1&start=2026-08-24T00%3A30%3A00Z&duration=900&format=mp4",
-        ),
-        PlaybackBlock(
-            utc("2026-08-24T00:50:00Z"),
-            1800,
-            "/playback/get?path=live%2Fcctv1&start=2026-08-24T00%3A50%3A00Z&duration=1800&format=mp4",
-        ),
-        PlaybackBlock(
-            utc("2026-08-24T01:20:00Z"),
-            300,
-            "/playback/get?path=live%2Fcctv1&start=2026-08-24T01%3A20%3A00Z&duration=300&format=mp4",
         ),
     ]
     assert all(block.duration_seconds <= 1800 for block in blocks)

@@ -327,6 +327,40 @@ async def test_manifest_rejects_start_inside_gap_and_exposes_next_interval(
 
 
 @pytest.mark.asyncio
+async def test_manifest_stops_blocks_at_first_recording_gap(
+    terminal_api: AsyncClient,
+    published_channel: tuple[UUID, str, UUID],
+    recorder: FakeRecorderPlayback,
+) -> None:
+    channel_id, _, _ = published_channel
+    now = datetime.now(UTC).replace(microsecond=0)
+    first_start = now - timedelta(hours=3)
+    first_end = first_start + timedelta(hours=1)
+    second_start = first_end + timedelta(minutes=15)
+    recorder.timespans = [
+        RecordingTimespan(first_start, first_end),
+        RecordingTimespan(second_start, now - timedelta(minutes=5)),
+    ]
+
+    response = await terminal_api.get(
+        catchup_url(channel_id, "manifest"),
+        headers=await terminal_headers(terminal_api, "catchup-stop-at-gap"),
+        params={"start": first_start.isoformat()},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [block["start"] for block in payload["blocks"]] == [
+        first_start.isoformat().replace("+00:00", "Z"),
+        (first_start + timedelta(minutes=30)).isoformat().replace("+00:00", "Z"),
+    ]
+    assert [block["duration_seconds"] for block in payload["blocks"]] == [1800, 1800]
+    assert payload["next_available_start"] == second_start.isoformat().replace(
+        "+00:00", "Z"
+    )
+
+
+@pytest.mark.asyncio
 async def test_manifest_returns_same_origin_thirty_minute_blocks_without_recorder_hostnames(
     terminal_api: AsyncClient,
     published_channel: tuple[UUID, str, UUID],

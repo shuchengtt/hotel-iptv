@@ -387,12 +387,12 @@ def build_playback_blocks(
     if first_index is None:
         return []
     blocks: list[PlaybackBlock] = []
-    for index, interval in enumerate(intervals[first_index:], start=first_index):
-        block_start = requested if index == first_index else interval.start
-        while block_start < interval.end:
-            duration = min(1800.0, (interval.end - block_start).total_seconds())
-            duration_text = format(duration, "g")
-            url = f"/playback/get?{urlencode([('path', _path_name(path)), ('start', _rfc3339(block_start)), ('duration', duration_text), ('format', 'mp4')])}"
-            blocks.append(PlaybackBlock(block_start, duration, url))
-            block_start += timedelta(seconds=duration)
+    interval = intervals[first_index]
+    block_start = requested
+    while block_start < interval.end:
+        duration = min(1800.0, (interval.end - block_start).total_seconds())
+        duration_text = format(duration, "g")
+        url = f"/playback/get?{urlencode([('path', _path_name(path)), ('start', _rfc3339(block_start)), ('duration', duration_text), ('format', 'mp4')])}"
+        blocks.append(PlaybackBlock(block_start, duration, url))
+        block_start += timedelta(seconds=duration)
     return blocks
