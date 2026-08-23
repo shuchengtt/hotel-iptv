@@ -237,9 +237,7 @@ class CatchupPlayerController(
     fun release() {
         if (released) return
         released = true
-        requestVersion += 1
-        requestJob?.cancel()
-        requestJob = null
+        invalidatePendingRequest(cancelPendingJob = true)
         engine.listener = CatchupPlaybackEngine.Listener.NONE
         mutableActivePlayer.value = null
         engine.release()
@@ -307,12 +305,17 @@ class CatchupPlayerController(
         val blockIndex = manifest.blocks.indexOfFirst { requestedTime >= it.start && requestedTime < it.end }
         if (blockIndex < 0) {
             if (requestedTime >= manifest.latest) {
-                enterLatest(mutableState.value.copy(availability = availability), manifest.latest)
+                enterLatest(
+                    mutableState.value.copy(availability = availability),
+                    manifest.latest,
+                    cancelPendingJob = false,
+                )
             } else {
                 enterGap(
                     mutableState.value.copy(availability = availability),
                     requestedTime,
                     manifest.nextAvailableStart,
+                    cancelPendingJob = false,
                 )
             }
             return
@@ -361,7 +364,13 @@ class CatchupPlayerController(
         }
     }
 
-    private fun enterGap(state: CatchupPlayerState, time: Instant, nextAvailableStart: Instant?) {
+    private fun enterGap(
+        state: CatchupPlayerState,
+        time: Instant,
+        nextAvailableStart: Instant?,
+        cancelPendingJob: Boolean = true,
+    ) {
+        invalidatePendingRequest(cancelPendingJob)
         engine.pause()
         mutableState.value = state.copy(
             playbackTime = time,
@@ -371,7 +380,12 @@ class CatchupPlayerController(
         updateDisplayTime(time)
     }
 
-    private fun enterLatest(state: CatchupPlayerState, time: Instant) {
+    private fun enterLatest(
+        state: CatchupPlayerState,
+        time: Instant,
+        cancelPendingJob: Boolean = true,
+    ) {
+        invalidatePendingRequest(cancelPendingJob)
         engine.pause()
         mutableState.value = state.copy(
             playbackTime = time,
@@ -382,9 +396,16 @@ class CatchupPlayerController(
     }
 
     private fun nextRequestVersion(): Long {
-        requestJob?.cancel()
-        requestVersion += 1
+        invalidatePendingRequest(cancelPendingJob = true)
         return requestVersion
+    }
+
+    private fun invalidatePendingRequest(cancelPendingJob: Boolean) {
+        requestVersion += 1
+        if (cancelPendingJob) {
+            requestJob?.cancel()
+            requestJob = null
+        }
     }
 
     private fun isCurrent(version: Long): Boolean = !released && version == requestVersion

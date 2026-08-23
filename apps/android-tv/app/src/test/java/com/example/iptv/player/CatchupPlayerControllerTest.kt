@@ -12,6 +12,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
@@ -126,6 +127,61 @@ class CatchupPlayerControllerTest {
         assertEquals(1, engine.pauseCount)
         assertEquals(0, engine.playCount)
         assertEquals(CatchupPlaybackStatus.LATEST, controller.state.value.status)
+    }
+
+    @Test
+    fun `gap invalidates a pending manifest so its late reply cannot replace paused media`() = runTest {
+        val repository = TerminalRaceRepository(start)
+        val engine = FakeCatchupEngine()
+        val controller = controller(repository, engine)
+        advanceUntilIdle()
+        repository.delay(start.plusSeconds(30))
+
+        controller.seekBySeconds(30)
+        runCurrent()
+        assertTrue(repository.isPending(start.plusSeconds(30)))
+
+        engine.listener.onEnded()
+        engine.listener.onEnded()
+        val preparedAtGap = engine.prepareCount
+        assertEquals(CatchupPlaybackStatus.GAP, controller.state.value.status)
+        assertFalse(engine.isPlaying)
+
+        repository.complete(start.plusSeconds(30))
+        advanceUntilIdle()
+
+        assertEquals(CatchupPlaybackStatus.GAP, controller.state.value.status)
+        assertFalse(engine.isPlaying)
+        assertEquals(preparedAtGap, engine.prepareCount)
+        assertEquals(0, engine.playCount)
+    }
+
+    @Test
+    fun `latest invalidates a pending manifest so its late reply cannot replace paused media`() = runTest {
+        val repository = TerminalRaceRepository(start)
+        val engine = FakeCatchupEngine()
+        val controller = controller(repository, engine)
+        advanceUntilIdle()
+        controller.selectTime(start.plusSeconds(90))
+        advanceUntilIdle()
+        repository.delay(start.plusSeconds(90))
+
+        controller.seekBySeconds(-30)
+        runCurrent()
+        assertTrue(repository.isPending(start.plusSeconds(90)))
+
+        engine.listener.onEnded()
+        val preparedAtLatest = engine.prepareCount
+        assertEquals(CatchupPlaybackStatus.LATEST, controller.state.value.status)
+        assertFalse(engine.isPlaying)
+
+        repository.complete(start.plusSeconds(90))
+        advanceUntilIdle()
+
+        assertEquals(CatchupPlaybackStatus.LATEST, controller.state.value.status)
+        assertFalse(engine.isPlaying)
+        assertEquals(preparedAtLatest, engine.prepareCount)
+        assertEquals(0, engine.playCount)
     }
 
     @Test
@@ -318,5 +374,27 @@ private class DelayedCatchupRepository(start: Instant) : FakeCatchupRepository(s
 
     fun complete(channelId: String) {
         replies.getOrPut(channelId) { kotlinx.coroutines.CompletableDeferred() }.complete(Unit)
+    }
+}
+
+private class TerminalRaceRepository(start: Instant) : FakeCatchupRepository(start) {
+    private val delayed = mutableSetOf<Instant>()
+    private val replies = mutableMapOf<Instant, kotlinx.coroutines.CompletableDeferred<Unit>>()
+
+    override suspend fun fetchManifest(channelId: String, start: Instant): CatchupManifest {
+        if (start in delayed) {
+            withContext(NonCancellable) { replies.getOrPut(start) { kotlinx.coroutines.CompletableDeferred() }.await() }
+        }
+        return manifest(channelId, start)
+    }
+
+    fun delay(time: Instant) {
+        delayed += time
+    }
+
+    fun isPending(time: Instant): Boolean = replies[time]?.isCompleted == false
+
+    fun complete(time: Instant) {
+        replies.getOrPut(time) { kotlinx.coroutines.CompletableDeferred() }.complete(Unit)
     }
 }
