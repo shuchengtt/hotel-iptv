@@ -113,6 +113,201 @@ function Set-RecordingWatchState {
     $State | ConvertTo-Json | Set-Content -LiteralPath $StatePath -Encoding UTF8
 }
 
+function Get-CanonicalLiteralPath {
+    param([Parameter(Mandatory)] [string]$Path)
+
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        return [System.IO.Path]::GetFullPath($item.FullName).TrimEnd('\\')
+    } catch {
+        return $null
+    }
+}
+
+function ConvertTo-RecordingWatchCreationTime {
+    param($CreationTime)
+
+    if ($null -eq $CreationTime) { return $null }
+    try {
+        if ($CreationTime -is [System.DateTimeOffset]) {
+            return $CreationTime.ToUniversalTime().ToString("o")
+        }
+        return ([datetime]$CreationTime).ToUniversalTime().ToString("o")
+    } catch {
+        return $null
+    }
+}
+
+function ConvertFrom-WindowsCommandLine {
+    param([Parameter(Mandatory)] [string]$CommandLine)
+
+    if ($null -eq ("Iptv.RecordingWatch.CommandLine" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+namespace Iptv.RecordingWatch {
+    public static class CommandLine {
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CommandLineToArgvW(string commandLine, out int argc);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr LocalFree(IntPtr memory);
+
+        public static string[] Parse(string commandLine) {
+            int argc;
+            IntPtr argv = CommandLineToArgvW(commandLine, out argc);
+            if (argv == IntPtr.Zero) { throw new InvalidOperationException("CommandLineToArgvW failed."); }
+            try {
+                string[] result = new string[argc];
+                for (int index = 0; index < argc; index++) {
+                    IntPtr value = Marshal.ReadIntPtr(argv, index * IntPtr.Size);
+                    result[index] = Marshal.PtrToStringUni(value);
+                }
+                return result;
+            } finally {
+                LocalFree(argv);
+            }
+        }
+    }
+}
+"@
+    }
+    return [Iptv.RecordingWatch.CommandLine]::Parse($CommandLine)
+}
+
+function Test-RecordingWatchProcessDetails {
+    param(
+        [Parameter(Mandatory)] $Process,
+        [Parameter(Mandatory)] [string]$WorkspaceRoot,
+        [Parameter(Mandatory)] [string]$ScriptPath,
+        [scriptblock]$ArgumentParserAction
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Process.ExecutablePath) -or [string]::IsNullOrWhiteSpace($Process.CommandLine)) { return $false }
+    $executablePath = Get-CanonicalLiteralPath -Path $Process.ExecutablePath
+    if ($null -eq $executablePath -or @("powershell.exe", "pwsh.exe") -notcontains (Split-Path -Leaf $executablePath).ToLowerInvariant()) { return $false }
+
+    if ($null -eq $ArgumentParserAction) { $ArgumentParserAction = { param($line) ConvertFrom-WindowsCommandLine -CommandLine $line } }
+    try {
+        $arguments = @(& $ArgumentParserAction $Process.CommandLine)
+    } catch {
+        return $false
+    }
+    if ($arguments.Count -lt 5) { return $false }
+
+    $expectedWorkspace = Get-CanonicalLiteralPath -Path $WorkspaceRoot
+    $expectedScript = Get-CanonicalLiteralPath -Path $ScriptPath
+    if ($null -eq $expectedWorkspace -or $null -eq $expectedScript) { return $false }
+
+    $filePath = $null
+    $workspacePath = $null
+    for ($index = 1; $index -lt $arguments.Count; $index++) {
+        switch ($arguments[$index].ToLowerInvariant()) {
+            "-noprofile" { continue }
+            "-executionpolicy" {
+                $index++
+                if ($index -ge $arguments.Count -or $arguments[$index] -ine "Bypass") { return $false }
+                continue
+            }
+            "-windowstyle" {
+                $index++
+                if ($index -ge $arguments.Count -or $arguments[$index] -ine "Hidden") { return $false }
+                continue
+            }
+            "-file" {
+                if ($null -ne $filePath) { return $false }
+                $index++
+                if ($index -ge $arguments.Count) { return $false }
+                $filePath = Get-CanonicalLiteralPath -Path $arguments[$index]
+                continue
+            }
+            "-workspaceroot" {
+                if ($null -ne $workspacePath) { return $false }
+                $index++
+                if ($index -ge $arguments.Count) { return $false }
+                $workspacePath = Get-CanonicalLiteralPath -Path $arguments[$index]
+                continue
+            }
+            default { return $false }
+        }
+    }
+    return $filePath -ieq $expectedScript -and $workspacePath -ieq $expectedWorkspace
+}
+
+function Test-RecordingWatchProcessCommand {
+    param(
+        [Parameter(Mandatory)] [int]$ProcessId,
+        [Parameter(Mandatory)] [string]$WorkspaceRoot,
+        [Parameter(Mandatory)] [string]$ScriptPath,
+        [scriptblock]$ProcessLookupAction,
+        [scriptblock]$ArgumentParserAction
+    )
+
+    if ($null -eq $ProcessLookupAction) {
+        $ProcessLookupAction = { param($id) Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue }
+    }
+    $process = & $ProcessLookupAction $ProcessId
+    if ($null -eq $process) { return $false }
+    return Test-RecordingWatchProcessDetails -Process $process -WorkspaceRoot $WorkspaceRoot -ScriptPath $ScriptPath -ArgumentParserAction $ArgumentParserAction
+}
+
+function Test-RecordingWatchProcessOwnership {
+    param(
+        [Parameter(Mandatory)] [int]$ProcessId,
+        [Parameter(Mandatory)] [string]$WorkspaceRoot,
+        [Parameter(Mandatory)] [string]$ScriptPath,
+        [Parameter(Mandatory)] $ExpectedCreationTime,
+        [scriptblock]$ProcessLookupAction,
+        [scriptblock]$ArgumentParserAction
+    )
+
+    if ($null -eq $ProcessLookupAction) {
+        $ProcessLookupAction = { param($id) Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue }
+    }
+    $process = & $ProcessLookupAction $ProcessId
+    if ($null -eq $process) { return $false }
+    if (-not (Test-RecordingWatchProcessDetails -Process $process -WorkspaceRoot $WorkspaceRoot -ScriptPath $ScriptPath -ArgumentParserAction $ArgumentParserAction)) { return $false }
+
+    $actualCreationTime = ConvertTo-RecordingWatchCreationTime -CreationTime $process.CreationDate
+    $expected = ConvertTo-RecordingWatchCreationTime -CreationTime $ExpectedCreationTime
+    return $null -ne $actualCreationTime -and $null -ne $expected -and $actualCreationTime -eq $expected
+}
+
+function Invoke-WithRecordingWatchStartupMutex {
+    param(
+        [Parameter(Mandatory)] [string]$WorkspaceRoot,
+        [Parameter(Mandatory)] [scriptblock]$Action,
+        [ValidateRange(1, 300)] [int]$TimeoutSeconds = 10,
+        [scriptblock]$MutexFactoryAction
+    )
+
+    $workspace = Get-CanonicalLiteralPath -Path $WorkspaceRoot
+    if ($null -eq $workspace) { throw "Cannot acquire the watcher mutex for an unresolved workspace." }
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $suffix = ([System.BitConverter]::ToString($sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($workspace)))).Replace("-", "")
+    } finally {
+        $sha256.Dispose()
+    }
+    $mutexName = "Local\\IPTV-RecordingWatch-" + $suffix.Substring(0, 16)
+    if ($null -eq $MutexFactoryAction) { $MutexFactoryAction = { param($name) [System.Threading.Mutex]::new($false, $name) } }
+    $mutex = & $MutexFactoryAction $mutexName
+    $acquired = $false
+    try {
+        try {
+            $acquired = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))
+        } catch [System.Threading.AbandonedMutexException] {
+            $acquired = $true
+        }
+        if (-not $acquired) { throw "Timed out waiting for the workspace recording watcher startup lock." }
+        return & $Action
+    } finally {
+        if ($acquired) { $mutex.ReleaseMutex() }
+        if ($null -ne $mutex -and $mutex -is [System.IDisposable]) { $mutex.Dispose() }
+    }
+}
+
 function Invoke-RecordingWatchCycle {
     param(
         [Parameter(Mandatory)] [string]$StatePath,
@@ -124,16 +319,28 @@ function Invoke-RecordingWatchCycle {
     $wasAvailable = [bool]$previous.Available
     $isAvailable = [bool]$DirectoryStatus.Available
 
-    if ($isAvailable -and -not $wasAvailable) {
-        & $Commands.Start
-    } elseif (-not $isAvailable -and $wasAvailable) {
-        & $Commands.Stop
+    $transition = if ($isAvailable -and -not $wasAvailable) { "start" } elseif (-not $isAvailable -and $wasAvailable) { "stop" } else { $null }
+    if ($null -ne $transition) {
+        try {
+            if ($transition -eq "start") { & $Commands.Start } else { & $Commands.Stop }
+        } catch {
+            $failureState = [pscustomobject]@{
+                Available = $wasAvailable
+                Path = $previous.Path
+                Reason = "$transition failed: $($_.Exception.Message)"
+                LastFailure = $_.Exception.Message
+                UpdatedAt = [DateTime]::UtcNow.ToString("o")
+            }
+            Set-RecordingWatchState -StatePath $StatePath -State $failureState
+            return $failureState
+        }
     }
 
     $state = [pscustomobject]@{
         Available = $isAvailable
         Path = $DirectoryStatus.Path
         Reason = $DirectoryStatus.Reason
+        LastFailure = $null
         UpdatedAt = [DateTime]::UtcNow.ToString("o")
     }
     Set-RecordingWatchState -StatePath $StatePath -State $state
@@ -156,27 +363,6 @@ function Stop-RecordingServices {
     $recordingCompose = Join-Path $WorkspaceRoot "compose.recording.yaml"
     & docker compose -f $baseCompose -f $recordingCompose --profile recording stop recorder-mediamtx recording-manager
     if ($LASTEXITCODE -ne 0) { throw "Failed to stop recording services." }
-}
-
-function Test-WorkspaceOwnedRecordingWatchProcess {
-    param(
-        [Parameter(Mandatory)] [int]$ProcessId,
-        [Parameter(Mandatory)] [string]$WorkspaceRoot,
-        [Parameter(Mandatory)] [string]$ScriptPath,
-        [scriptblock]$ProcessLookupAction
-    )
-
-    if ($null -eq $ProcessLookupAction) {
-        $ProcessLookupAction = { param($id) Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue }
-    }
-    $process = & $ProcessLookupAction $ProcessId
-    if ($null -eq $process -or [string]::IsNullOrWhiteSpace($process.CommandLine)) { return $false }
-
-    $workspace = [System.IO.Path]::GetFullPath($WorkspaceRoot).TrimEnd('\\')
-    $script = [System.IO.Path]::GetFullPath($ScriptPath)
-    $commandLine = $process.CommandLine
-    return $commandLine.IndexOf($workspace, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and
-        $commandLine.IndexOf($script, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
 }
 
 function Invoke-RecordingWatch {

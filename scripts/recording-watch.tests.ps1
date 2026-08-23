@@ -26,6 +26,10 @@ if (-not (Test-Path -LiteralPath $watcherPath -PathType Leaf)) {
 
 . $watcherPath
 
+Assert-True ($null -ne (Get-Command Test-RecordingWatchProcessCommand -ErrorAction SilentlyContinue)) "The exact watcher command validator should exist."
+Assert-True ($null -ne (Get-Command Test-RecordingWatchProcessOwnership -ErrorAction SilentlyContinue)) "The PID ownership validator should exist."
+Assert-True ($null -ne (Get-Command Invoke-WithRecordingWatchStartupMutex -ErrorAction SilentlyContinue)) "The watcher startup mutex helper should exist."
+
 $testRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("iptv-recording-watch-tests-" + [guid]::NewGuid().ToString("N"))
 $literalDirectory = Join-Path $testRoot "recordings[watch]"
 $runtimeDirectory = Join-Path $testRoot ".runtime"
@@ -70,17 +74,93 @@ try {
     Assert-Equal $calls[2] "start" "Disk recovery should start recording services."
 
     $expectedScript = Join-Path $root "scripts\recording-watch.ps1"
-    $owned = Test-WorkspaceOwnedRecordingWatchProcess -ProcessId 901 -WorkspaceRoot $root -ScriptPath $expectedScript -ProcessLookupAction {
+    $powerShellExecutable = (Get-Command powershell.exe -CommandType Application -ErrorAction Stop).Source
+    $creationTime = [datetime]::SpecifyKind([datetime]"2026-08-24T01:02:03", [System.DateTimeKind]::Utc)
+    $owned = Test-RecordingWatchProcessOwnership -ProcessId 901 -WorkspaceRoot $root -ScriptPath $expectedScript -ExpectedCreationTime $creationTime -ProcessLookupAction {
         param($processId)
-        [pscustomobject]@{ CommandLine = "powershell.exe -File `"$expectedScript`" -WorkspaceRoot `"$root`"" }
+        [pscustomobject]@{
+            ExecutablePath = $powerShellExecutable
+            CreationDate = $creationTime
+            CommandLine = "`"$powerShellExecutable`" -NoProfile -File `"$expectedScript`" -WorkspaceRoot `"$root`""
+        }
     }
-    Assert-True $owned "A watcher command line rooted in this workspace should be accepted."
+    Assert-True $owned "A PowerShell watcher with exact canonical arguments and creation time should be accepted."
 
-    $foreign = Test-WorkspaceOwnedRecordingWatchProcess -ProcessId 902 -WorkspaceRoot $root -ScriptPath $expectedScript -ProcessLookupAction {
+    $substringImpostor = Test-RecordingWatchProcessOwnership -ProcessId 902 -WorkspaceRoot $root -ScriptPath $expectedScript -ExpectedCreationTime $creationTime -ProcessLookupAction {
         param($processId)
-        [pscustomobject]@{ CommandLine = "powershell.exe -File C:\\other\\recording-watch.ps1 -WorkspaceRoot C:\\other" }
+        [pscustomobject]@{
+            ExecutablePath = $powerShellExecutable
+            CreationDate = $creationTime
+            CommandLine = "`"$powerShellExecutable`" -File `"$expectedScript.backup`" -WorkspaceRoot `"$root`""
+        }
     }
-    Assert-True (-not $foreign) "A watcher command line outside this workspace must be rejected."
+    Assert-True (-not $substringImpostor) "A substring watcher-path impostor must be rejected."
+
+    $wrongExecutable = Test-RecordingWatchProcessOwnership -ProcessId 903 -WorkspaceRoot $root -ScriptPath $expectedScript -ExpectedCreationTime $creationTime -ProcessLookupAction {
+        param($processId)
+        [pscustomobject]@{
+            ExecutablePath = (Join-Path $env:SystemRoot "System32\\cmd.exe")
+            CreationDate = $creationTime
+            CommandLine = "cmd.exe /c powershell.exe -File `"$expectedScript`" -WorkspaceRoot `"$root`""
+        }
+    }
+    Assert-True (-not $wrongExecutable) "A non-PowerShell executable must be rejected."
+
+    $wrongArguments = Test-RecordingWatchProcessOwnership -ProcessId 904 -WorkspaceRoot $root -ScriptPath $expectedScript -ExpectedCreationTime $creationTime -ProcessLookupAction {
+        param($processId)
+        [pscustomobject]@{
+            ExecutablePath = $powerShellExecutable
+            CreationDate = $creationTime
+            CommandLine = "`"$powerShellExecutable`" -File `"$expectedScript`" -WorkspaceRoot `"$root-other`""
+        }
+    }
+    Assert-True (-not $wrongArguments) "A watcher with a different workspace argument must be rejected."
+
+    $reusedPid = Test-RecordingWatchProcessOwnership -ProcessId 905 -WorkspaceRoot $root -ScriptPath $expectedScript -ExpectedCreationTime $creationTime.AddSeconds(1) -ProcessLookupAction {
+        param($processId)
+        [pscustomobject]@{
+            ExecutablePath = $powerShellExecutable
+            CreationDate = $creationTime
+            CommandLine = "`"$powerShellExecutable`" -File `"$expectedScript`" -WorkspaceRoot `"$root`""
+        }
+    }
+    Assert-True (-not $reusedPid) "A PID whose creation time no longer matches metadata must be rejected."
+
+    $startCalls = [System.Collections.Generic.List[string]]::new()
+    $startFailureCommands = @{
+        Start = { $startCalls.Add("failed"); throw "start compose failed" }
+        Stop = { throw "stop should not run" }
+    }
+    $failedStart = Invoke-RecordingWatchCycle -StatePath (Join-Path $runtimeDirectory "failed-start.state.json") -DirectoryStatus $resolved -Commands $startFailureCommands
+    Assert-True (-not $failedStart.Available) "A failed start must not advance availability state."
+    Assert-True ($failedStart.LastFailure -like "start compose failed*") "A failed start should be persisted for reporting."
+    Assert-True ($failedStart.Reason -like "start failed: start compose failed*") "A failed start should report the Compose error in watcher state."
+    Invoke-RecordingWatchCycle -StatePath (Join-Path $runtimeDirectory "failed-start.state.json") -DirectoryStatus $resolved -Commands @{ Start = { $startCalls.Add("retry") }; Stop = {} } | Out-Null
+    Assert-Equal $startCalls.Count 2 "The next poll must retry a failed start transition."
+
+    $failedStopState = Join-Path $runtimeDirectory "failed-stop.state.json"
+    Invoke-RecordingWatchCycle -StatePath $failedStopState -DirectoryStatus $resolved -Commands @{ Start = {}; Stop = {} } | Out-Null
+    $stopCalls = [System.Collections.Generic.List[string]]::new()
+    $failedStop = Invoke-RecordingWatchCycle -StatePath $failedStopState -DirectoryStatus $missing -Commands @{
+        Start = { throw "start should not run" }
+        Stop = { $stopCalls.Add("failed"); throw "stop compose failed" }
+    }
+    Assert-True $failedStop.Available "A failed stop must retain the prior active state."
+    Assert-True ($failedStop.LastFailure -like "stop compose failed*") "A failed stop should be persisted for reporting."
+    Assert-True ($failedStop.Reason -like "stop failed: stop compose failed*") "A failed stop should report the Compose error in watcher state."
+    Invoke-RecordingWatchCycle -StatePath $failedStopState -DirectoryStatus $missing -Commands @{ Start = {}; Stop = { $stopCalls.Add("retry") } } | Out-Null
+    Assert-Equal $stopCalls.Count 2 "The next poll must retry a failed stop transition."
+
+    $lockHeld = [pscustomobject]@{ Released = $false }
+    $lockHeld | Add-Member -MemberType ScriptMethod -Name WaitOne -Value { param($timeout) $false }
+    $lockHeld | Add-Member -MemberType ScriptMethod -Name ReleaseMutex -Value { $this.Released = $true }
+    $lockHeld | Add-Member -MemberType ScriptMethod -Name Dispose -Value { }
+    $launches = 0
+    Assert-Throws {
+        Invoke-WithRecordingWatchStartupMutex -WorkspaceRoot $root -MutexFactoryAction { param($name) $lockHeld } -Action { $launches++ }
+    } "A held workspace mutex must fail closed."
+    Assert-Equal $launches 0 "A concurrent holder must prevent duplicate watcher launch work."
+    Assert-True (-not $lockHeld.Released) "A mutex that was not acquired must not be released by this process."
 
     Write-Host "recording-watch tests passed"
 } finally {

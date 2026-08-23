@@ -49,3 +49,35 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/status.ps1
 The non-destructive status check performed no start, stop, deletion, or scheduled-task registration. It reported watcher and recording disk unavailable and the current worktree Compose services unavailable, then exited `1`; `HTTP 8080` and `RTSP 8554` remained reachable, indicating those listeners belong to a different Compose project or runtime instance.
 
 `git diff --check` completed without whitespace errors. Static inspection confirms no `docker compose down`, volume deletion, `.env` evaluation, or watcher control of live MediaMTX/API/Nginx.
+
+## Review Fix Round 1
+
+### PID Ownership and PID Reuse
+
+- Replaced command-line substring matching with a fail-closed validator that reads `Win32_Process.ExecutablePath`, parses the Windows command line with `CommandLineToArgvW`, accepts only `powershell.exe` or `pwsh.exe`, and permits only the watcher host options used by this workspace.
+- The parsed `-File` and `-WorkspaceRoot` values are resolved through `Get-Item -LiteralPath` and must equal the current canonical watcher script and workspace paths.
+- PID metadata now records the process `CreationTime`. Status and stop operations require the exact creation time as well as the exact executable and arguments, preventing a reused PID from being trusted.
+- `stop.ps1` re-runs the complete ownership test immediately before `Stop-Process` and leaves the process untouched when either validation fails.
+
+### Watcher Transition Failures
+
+- Start and stop Compose errors are caught within `Invoke-RecordingWatchCycle`; the watcher process continues polling.
+- Failure state is written under `.runtime/` with the original successful availability value, a failure reason containing the Compose error, and `LastFailure`. The next poll retries the same transition.
+
+### Concurrent Development Startup
+
+- `dev.ps1` now runs watcher discovery, hidden `Start-Process`, creation-time retrieval, and PID metadata write under a workspace-hashed `Local\\IPTV-RecordingWatch-*` named mutex.
+- The mutex has a bounded timeout, fails closed, releases in `finally`, and has an injectable factory seam. The focused test holds a fake mutex and proves that the launch action does not run.
+
+### Regression Evidence
+
+The expanded PowerShell test suite first failed because the precise watcher command validator did not exist. After implementation it passed:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/recording-watch.tests.ps1
+# recording-watch tests passed
+```
+
+New coverage rejects a substring watcher-path impostor, a non-PowerShell executable, a different workspace argument, and a creation-time mismatch. It also verifies start and stop Compose failures persist/report their errors, retain the previous state, and retry on the next poll.
+
+All changed scripts parsed successfully. The non-destructive status check again performed no lifecycle action; it reported the watcher/disk/current Compose services unavailable and exited `1`, while the separate HTTP and RTSP listeners remained reachable.

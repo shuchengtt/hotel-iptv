@@ -10,7 +10,7 @@ try {
     if (Test-Path -LiteralPath $watcherMetadataPath -PathType Leaf) {
         try {
             $metadata = Get-Content -LiteralPath $watcherMetadataPath -Raw | ConvertFrom-Json
-            $watcherOk = Test-WorkspaceOwnedRecordingWatchProcess -ProcessId ([int]$metadata.ProcessId) -WorkspaceRoot $root -ScriptPath $watcherScript
+            $watcherOk = $null -ne $metadata.CreationTime -and (Test-RecordingWatchProcessOwnership -ProcessId ([int]$metadata.ProcessId) -WorkspaceRoot $root -ScriptPath $watcherScript -ExpectedCreationTime $metadata.CreationTime)
         } catch { $watcherOk = $false }
     }
     Write-Host ("watcher     {0}" -f $(if ($watcherOk) { "running" } else { "stopped" }))

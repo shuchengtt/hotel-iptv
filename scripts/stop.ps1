@@ -7,10 +7,16 @@ try {
     . $watcherScript
     if (Test-Path -LiteralPath $watcherMetadataPath -PathType Leaf) {
         $metadata = Get-Content -LiteralPath $watcherMetadataPath -Raw | ConvertFrom-Json
-        if (Test-WorkspaceOwnedRecordingWatchProcess -ProcessId ([int]$metadata.ProcessId) -WorkspaceRoot $root -ScriptPath $watcherScript) {
-            Stop-Process -Id ([int]$metadata.ProcessId) -ErrorAction Stop
-            Remove-Item -LiteralPath $watcherMetadataPath -Force
-            Write-Host "录像磁盘监控已停止。"
+        $owned = $null -ne $metadata.CreationTime -and (Test-RecordingWatchProcessOwnership -ProcessId ([int]$metadata.ProcessId) -WorkspaceRoot $root -ScriptPath $watcherScript -ExpectedCreationTime $metadata.CreationTime)
+        if ($owned) {
+            $stillOwned = Test-RecordingWatchProcessOwnership -ProcessId ([int]$metadata.ProcessId) -WorkspaceRoot $root -ScriptPath $watcherScript -ExpectedCreationTime $metadata.CreationTime
+            if ($stillOwned) {
+                Stop-Process -Id ([int]$metadata.ProcessId) -ErrorAction Stop
+                Remove-Item -LiteralPath $watcherMetadataPath -Force
+                Write-Host "录像磁盘监控已停止。"
+            } else {
+                Write-Warning "录像磁盘监控 PID 在停止前未通过复验，未停止该进程。"
+            }
         } else {
             Write-Warning "录像磁盘监控 PID 不属于当前工作区，未停止该进程。"
         }
