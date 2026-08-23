@@ -8,3 +8,15 @@ services:
       - ${IPTV_RECORDINGS_PATH:?IPTV_RECORDINGS_PATH is required}:/recordings
     networks:
       - backend
+
+  recording-manager:
+    image: ${IPTV_API_IMAGE:-iptv-implementation-api:latest}
+    profiles: ["recording"]
+    restart: unless-stopped
+    command: ["uvicorn", "iptv_api.recording_manager:app", "--host", "0.0.0.0", "--port", "8010"]
+    environment:
+      RECORDINGS_DIR: /recordings
+    volumes:
+      - ${IPTV_RECORDINGS_PATH:?IPTV_RECORDINGS_PATH is required}:/recordings
+    networks:
+      - backend

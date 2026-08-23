@@ -16,3 +16,4 @@ class Settings(BaseSettings):
     mediamtx_api_url: str = "http://mediamtx:9997"
     assets_dir: Path = Path("/data/assets")
     vod_dir: Path = Path("/data/vod")
+    recordings_dir: Path = Path("/recordings")
