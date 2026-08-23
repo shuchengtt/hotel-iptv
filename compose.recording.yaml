@@ -1,0 +1,10 @@
+services:
+  recorder-mediamtx:
+    image: bluenviron/mediamtx:1.17.1
+    profiles: ["recording"]
+    restart: unless-stopped
+    volumes:
+      - ./infra/recorder-mediamtx/mediamtx.yml:/mediamtx.yml:ro
+      - ${IPTV_RECORDINGS_PATH:?IPTV_RECORDINGS_PATH is required}:/recordings
+    networks:
+      - backend

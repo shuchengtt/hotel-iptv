@@ -1,0 +1,34 @@
+api: true
+apiAddress: :9997
+metrics: false
+pprof: false
+playback: true
+playbackAddress: :9996
+
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: api
+        path:
+      - action: playback
+        path:
+
+rtsp: false
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+
+pathDefaults:
+  record: true
+  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f
+  recordFormat: fmp4
+  recordPartDuration: 1s
+  recordMaxPartSize: 50M
+  recordSegmentDuration: 1m
+  recordDeleteAfter: 12h
+
+paths: {}

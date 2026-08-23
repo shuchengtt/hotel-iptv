@@ -82,6 +82,37 @@ def test_rtsp_load_test_uses_real_processes_and_mediamtx_api() -> None:
     assert "disable: true" in compose
 
 
+def test_recording_profile_is_isolated_from_base_services() -> None:
+    root = workspace_root()
+    base_compose = (root / "compose.yaml").read_text(encoding="utf-8")
+    recording_compose = (root / "compose.recording.yaml").read_text(encoding="utf-8")
+
+    recorder_service = recording_compose.split("  recorder-mediamtx:", 1)[1]
+    assert 'image: bluenviron/mediamtx:1.17.1' in recorder_service
+    assert 'profiles: ["recording"]' in recorder_service
+    assert "./infra/recorder-mediamtx/mediamtx.yml:/mediamtx.yml:ro" in recorder_service
+    assert "${IPTV_RECORDINGS_PATH:?IPTV_RECORDINGS_PATH is required}:/recordings" in recorder_service
+    assert "restart: unless-stopped" in recorder_service
+    assert "      - backend" in recorder_service
+    assert "ports:" not in recorder_service
+    assert "9996" not in recorder_service
+    assert "9997" not in recorder_service
+
+    assert "IPTV_RECORDINGS_PATH" not in base_compose
+    assert "recorder-mediamtx" not in base_compose
+    for service_name, next_service_name in (
+        ("mediamtx", "api"),
+        ("api", "rtsp-load-test"),
+        ("nginx", None),
+    ):
+        service = base_compose.split(f"  {service_name}:", 1)[1]
+        if next_service_name:
+            service = service.split(f"\n  {next_service_name}:", 1)[0]
+        else:
+            service = service.split("\nnetworks:", 1)[0]
+        assert "/recordings" not in service
+
+
 def test_bootstrap_password_is_not_committed_and_placeholders_are_rejected() -> None:
     root = workspace_root()
     env_example = (root / ".env.example").read_text(encoding="utf-8")
