@@ -18,4 +18,8 @@ public final class TerminalApiException extends IOException {
     public String getCode() {
         return code;
     }
+
+    public boolean isRetryable() {
+        return "NET-01".equals(code);
+    }
 }

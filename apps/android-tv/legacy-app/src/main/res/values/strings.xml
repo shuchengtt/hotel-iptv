@@ -33,4 +33,25 @@
     <string name="diagnostic_software">软件</string>
     <string name="diagnostic_unknown">未知</string>
     <string name="diagnostic_format">解码器：%1$s（%2$s）\n视频：%3$s / %4$s fps\n首帧：%5$s\n重新缓冲：%6$d 次 / %7$d ms\n掉帧：%8$d\n音频欠载：%9$d\n接收：%10$d MiB\n当前缓冲：%11$d ms\n事件：%12$s</string>
+    <string name="catchup">回看</string>
+    <string name="catchup_channel_format">回看  %1$d  %2$s</string>
+    <string name="catchup_yesterday">昨天</string>
+    <string name="catchup_today">今天</string>
+    <string name="catchup_hour_previous">小时 -</string>
+    <string name="catchup_hour_next">小时 +</string>
+    <string name="catchup_minute_previous">分钟 -</string>
+    <string name="catchup_minute_next">分钟 +</string>
+    <string name="catchup_rewind">后退 30 秒</string>
+    <string name="catchup_forward">快进 30 秒</string>
+    <string name="catchup_play_pause">播放/暂停</string>
+    <string name="catchup_jump">跳到下一可用时间</string>
+    <string name="catchup_retry">重试</string>
+    <string name="catchup_loading">正在加载回看</string>
+    <string name="catchup_playing">正在回看</string>
+    <string name="catchup_paused">回看已暂停</string>
+    <string name="catchup_gap">该时间段录像中断</string>
+    <string name="catchup_latest">已到最新可回放位置，正在返回直播</string>
+    <string name="catchup_empty">该频道暂无可回看录像</string>
+    <string name="catchup_error">回看服务异常</string>
+    <string name="catchup_minute_unavailable">该分钟暂无录像</string>
 </resources>

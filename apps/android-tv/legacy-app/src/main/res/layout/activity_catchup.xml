@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <com.google.android.exoplayer2.ui.PlayerView
+        android:id="@+id/catchup_player"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:focusable="true"
+        android:keepScreenOn="true"
+        app:surface_type="surface_view" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="#CC101418"
+        android:orientation="vertical"
+        android:padding="18dp">
+        <TextView android:id="@+id/catchup_channel" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:textColor="#FFFFFFFF" android:textSize="22sp" />
+        <TextView android:id="@+id/catchup_absolute_time" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_marginTop="3dp" android:textColor="#FFD5DBDF" android:textSize="17sp" />
+        <TextView android:id="@+id/catchup_status" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_marginTop="3dp" android:textColor="#FFFFCC80" android:textSize="17sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#E6101418"
+        android:gravity="center_vertical"
+        android:orientation="vertical"
+        android:padding="16dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <Button android:id="@+id/catchup_yesterday" style="@style/VodPlayerButton" android:text="@string/catchup_yesterday" />
+            <Button android:id="@+id/catchup_today" style="@style/VodPlayerButton" android:text="@string/catchup_today" />
+            <Button android:id="@+id/catchup_hour_previous" style="@style/VodPlayerButton" android:text="@string/catchup_hour_previous" />
+            <TextView android:id="@+id/catchup_hour" android:layout_width="70dp" android:layout_height="52dp" android:gravity="center" android:textColor="#FFFFFFFF" android:textSize="20sp" />
+            <Button android:id="@+id/catchup_hour_next" style="@style/VodPlayerButton" android:text="@string/catchup_hour_next" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="6dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <Button android:id="@+id/catchup_minute_previous" style="@style/VodPlayerButton" android:text="@string/catchup_minute_previous" />
+            <TextView android:id="@+id/catchup_minute" android:layout_width="70dp" android:layout_height="52dp" android:gravity="center" android:textColor="#FFFFFFFF" android:textSize="20sp" />
+            <Button android:id="@+id/catchup_minute_next" style="@style/VodPlayerButton" android:text="@string/catchup_minute_next" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="56dp" android:layout_marginTop="8dp" android:gravity="center" android:orientation="horizontal">
+            <Button android:id="@+id/catchup_rewind" style="@style/VodPlayerButton" android:text="@string/catchup_rewind" />
+            <Button android:id="@+id/catchup_play_pause" style="@style/VodPlayerButton" android:text="@string/catchup_play_pause" />
+            <Button android:id="@+id/catchup_forward" style="@style/VodPlayerButton" android:text="@string/catchup_forward" />
+            <Button android:id="@+id/catchup_jump" style="@style/VodPlayerButton" android:text="@string/catchup_jump" android:visibility="gone" />
+            <Button android:id="@+id/catchup_retry" style="@style/VodPlayerButton" android:text="@string/catchup_retry" android:visibility="gone" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

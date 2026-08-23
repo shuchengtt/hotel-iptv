@@ -45,6 +45,10 @@
             android:exported="false"
             android:screenOrientation="landscape" />
         <activity
+            android:name=".ui.CatchupActivity"
+            android:exported="false"
+            android:screenOrientation="landscape" />
+        <activity
             android:name=".ui.HotelActivity"
             android:exported="false"
             android:screenOrientation="landscape" />

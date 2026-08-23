@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#000000">
@@ -9,7 +10,8 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:focusable="true"
-        android:keepScreenOn="true" />
+        android:keepScreenOn="true"
+        app:surface_type="surface_view" />
 
     <TextView
         android:id="@+id/live_channel_osd"
@@ -84,6 +86,17 @@
             android:textColor="#FFFFFFFF"
             android:textSize="28sp"
             android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/live_catchup"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/tv_button"
+            android:focusable="true"
+            android:text="@string/catchup"
+            android:textColor="#FFFFFFFF"
+            android:textSize="18sp" />
 
         <ScrollView
             android:layout_width="match_parent"

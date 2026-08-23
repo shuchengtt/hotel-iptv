@@ -1,6 +1,7 @@
 package com.example.iptv.legacy.ui;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
@@ -74,6 +75,9 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
         diagnostics = (TextView) findViewById(R.id.live_diagnostics);
         channelPanel = findViewById(R.id.live_channel_panel);
         channelContainer = (LinearLayout) findViewById(R.id.live_channel_container);
+        findViewById(R.id.live_catchup).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { openCatchup(); }
+        });
         PublishedConfig config = application.getSession().snapshot().getConfig();
         if (config != null) {
             channels.addAll(config.getChannels());
@@ -212,6 +216,12 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
             });
             channelContainer.addView(item);
         }
+    }
+
+    private void openCatchup() {
+        if (currentIndex < 0 || currentIndex >= channels.size()) return;
+        startActivity(new Intent(this, CatchupActivity.class)
+                .putExtra(CatchupActivity.EXTRA_CHANNEL_ID, channels.get(currentIndex).getId()));
     }
 
     private void toggleChannelPanel() {

@@ -8,6 +8,8 @@ import com.example.iptv.legacy.data.TerminalApi;
 import com.example.iptv.legacy.data.TerminalApiException;
 import com.example.iptv.legacy.model.TerminalCredentials;
 import com.example.iptv.legacy.model.WeatherData;
+import com.example.iptv.legacy.model.CatchupManifest;
+import com.example.iptv.legacy.model.CatchupRange;
 import com.example.iptv.legacy.player.PlaybackDiagnostic;
 import com.example.iptv.legacy.player.PlaybackMetrics;
 
@@ -263,6 +265,20 @@ public class LegacyRepositoryTest {
         @Override
         public WeatherData fetchWeather(String serverUrl, TerminalCredentials credentials) {
             return new WeatherData(false, null, null, null, null, false);
+        }
+
+        @Override
+        public CatchupRange.Availability fetchCatchupRanges(String serverUrl,
+                                                             TerminalCredentials credentials,
+                                                             String channelId) throws TerminalApiException {
+            throw new TerminalApiException("NET-01", "not used by repository tests");
+        }
+
+        @Override
+        public CatchupManifest fetchCatchupManifest(String serverUrl, TerminalCredentials credentials,
+                                                    String channelId, long startEpochMs)
+                throws TerminalApiException {
+            throw new TerminalApiException("NET-01", "not used by repository tests");
         }
 
         @Override

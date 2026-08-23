@@ -2,12 +2,22 @@ package com.example.iptv.legacy.data;
 
 import com.example.iptv.legacy.model.TerminalCredentials;
 import com.example.iptv.legacy.model.WeatherData;
+import com.example.iptv.legacy.model.CatchupManifest;
+import com.example.iptv.legacy.model.CatchupRange;
 import com.example.iptv.legacy.player.PlaybackDiagnostic;
 
 import org.json.JSONException;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
@@ -145,6 +155,65 @@ public final class OkHttpTerminalApi implements TerminalApi {
     }
 
     @Override
+    public CatchupRange.Availability fetchCatchupRanges(String serverUrl,
+                                                         TerminalCredentials credentials,
+                                                         String channelId) throws TerminalApiException {
+        Request request = authorizedRequest(serverUrl, credentials,
+                catchupPath(channelId, "ranges")).get().build();
+        Response response = execute(request);
+        try {
+            requireSuccessful(response, "获取回看时间段失败");
+            JSONObject body = new JSONObject(bodyText(response));
+            String responseChannel = body.getString("channel_id");
+            long windowStart = parseTime(body.getString("window_start"));
+            long windowEnd = parseTime(body.getString("window_end"));
+            Long earliest = nullableTime(body, "earliest");
+            Long latest = nullableTime(body, "latest");
+            List<CatchupRange> ranges = parseRanges(body.getJSONArray("ranges"));
+            List<CatchupRange> gaps = parseRanges(body.getJSONArray("gaps"));
+            String status = body.getString("status");
+            if (!"available".equals(status) && !"empty".equals(status)) throw new JSONException("未知回看状态");
+            return new CatchupRange.Availability(responseChannel, windowStart, windowEnd,
+                    earliest, latest, ranges, gaps, "available".equals(status));
+        } catch (JSONException error) {
+            throw malformed("服务器返回的回看时间段无效", error);
+        } catch (IllegalArgumentException error) {
+            throw malformed("服务器返回的回看时间段无效", error);
+        } finally {
+            response.close();
+        }
+    }
+
+    @Override
+    public CatchupManifest fetchCatchupManifest(String serverUrl, TerminalCredentials credentials,
+                                                String channelId, long startEpochMs)
+            throws TerminalApiException {
+        String path = catchupPath(channelId, "manifest") + "?start=" + formatTime(startEpochMs);
+        Request request = authorizedRequest(serverUrl, credentials, path).get().build();
+        Response response = execute(request);
+        try {
+            requireSuccessful(response, "获取回看清单失败");
+            JSONObject body = new JSONObject(bodyText(response));
+            List<CatchupManifest.Block> blocks = new ArrayList<CatchupManifest.Block>();
+            JSONArray array = body.getJSONArray("blocks");
+            for (int index = 0; index < array.length(); index++) {
+                JSONObject item = array.getJSONObject(index);
+                blocks.add(new CatchupManifest.Block(parseTime(item.getString("start")),
+                        item.getDouble("duration_seconds"), item.getString("url")));
+            }
+            return new CatchupManifest(parseTime(body.getString("requested_start")),
+                    parseTime(body.getString("actual_start")), parseTime(body.getString("latest")),
+                    blocks, nullableTime(body, "next_available_start"));
+        } catch (JSONException error) {
+            throw malformed("服务器返回的回看清单无效", error);
+        } catch (IllegalArgumentException error) {
+            throw malformed("服务器返回的回看清单无效", error);
+        } finally {
+            response.close();
+        }
+    }
+
+    @Override
     public void reportPlaybackDiagnostic(String serverUrl, TerminalCredentials credentials,
                                          PlaybackDiagnostic diagnostic)
             throws TerminalApiException {
@@ -172,6 +241,42 @@ public final class OkHttpTerminalApi implements TerminalApi {
                 .url(url(serverUrl, path))
                 .header("Authorization", "Bearer " + credentials.getToken())
                 .header("X-Device-Id", credentials.getDeviceId());
+    }
+
+    private static String catchupPath(String channelId, String endpoint) throws TerminalApiException {
+        if (isBlank(channelId) || channelId.indexOf('/') >= 0 || channelId.indexOf('?') >= 0) {
+            throw new TerminalApiException("CFG-01", "回看频道标识无效");
+        }
+        return "/api/v1/terminal/channels/" + channelId + "/catchup/" + endpoint;
+    }
+
+    private static List<CatchupRange> parseRanges(JSONArray values)
+            throws JSONException, TerminalApiException {
+        List<CatchupRange> result = new ArrayList<CatchupRange>();
+        for (int index = 0; index < values.length(); index++) {
+            JSONObject item = values.getJSONObject(index);
+            result.add(new CatchupRange(parseTime(item.getString("start")), parseTime(item.getString("end"))));
+        }
+        return result;
+    }
+
+    private static Long nullableTime(JSONObject body, String key)
+            throws JSONException, TerminalApiException {
+        return body.isNull(key) ? null : Long.valueOf(parseTime(body.getString(key)));
+    }
+
+    private static long parseTime(String value) throws TerminalApiException {
+        try {
+            return com.example.iptv.legacy.ui.IsoTimeParser.parseMillis(value);
+        } catch (ParseException error) {
+            throw malformed("服务器返回的时间格式无效", error);
+        }
+    }
+
+    private static String formatTime(long value) {
+        SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+        format.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return format.format(new Date(value));
     }
 
     private static String url(String serverUrl, String path) throws TerminalApiException {
@@ -230,6 +335,10 @@ public final class OkHttpTerminalApi implements TerminalApi {
 
     private static TerminalApiException invalidRegistration(String message, Throwable cause) {
         return new TerminalApiException("REG-01", message, cause);
+    }
+
+    private static TerminalApiException malformed(String message, Throwable cause) {
+        return new TerminalApiException("CFG-01", message, cause);
     }
 
     private static boolean isBlank(String value) {
