@@ -393,3 +393,82 @@ describe('adminApi 发布、运行状态、终端和历史契约', () => {
     expect(httpMock.get).toHaveBeenCalledWith('/runtime/logs', { params: { limit: 200 } })
   })
 })
+
+describe('adminApi 录像管理契约', () => {
+  it('映射录像概览、频道范围和预览清单，并保留 UTC 字符串', async () => {
+    httpMock.get
+      .mockResolvedValueOnce({
+        data: {
+          state: 'normal', retention_hours: 12, total_bytes: 1_000, used_bytes: 400,
+          free_bytes: 600, pause_threshold_bytes: 100, estimated_writable_seconds: 64_800,
+          recorder: { state: 'synced', last_error: null }, alert: null, service_error: null,
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          items: [{
+            channel_id: 'channel-1', number: 2, name: '新闻频道', recorder_state: 'synced',
+            earliest: '2026-08-24T00:00:00Z', latest: '2026-08-24T01:00:00Z',
+            playable_seconds: 3000, gap_count: 1, last_write: '2026-08-24T00:59:00Z',
+            ranges: [{ start: '2026-08-24T00:00:00Z', end: '2026-08-24T00:30:00Z' }],
+            gaps: [{ start: '2026-08-24T00:30:00Z', end: '2026-08-24T00:40:00Z' }],
+          }],
+          service_error: null,
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          requested_start: '2026-08-24T00:00:00Z', actual_start: '2026-08-24T00:00:00Z',
+          latest: '2026-08-24T00:30:00Z', next_available_start: null,
+          blocks: [{ start: '2026-08-24T00:00:00Z', duration_seconds: 1800, url: '/playback/get?x=1' }],
+        },
+      })
+
+    const api = adminApi as typeof adminApi & {
+      getRecordingOverview: () => Promise<any>
+      listRecordingChannels: () => Promise<any>
+      getRecordingManifest: (channelId: string, start: string) => Promise<any>
+    }
+    const overview = await api.getRecordingOverview()
+    const channels = await api.listRecordingChannels()
+    const manifest = await api.getRecordingManifest('channel-1', '2026-08-24T00:00:00Z')
+
+    expect(overview).toMatchObject({ retentionHours: 12, totalBytes: 1_000, recorder: { lastError: null } })
+    expect(channels.items[0]).toMatchObject({ channelId: 'channel-1', playableSeconds: 3000 })
+    expect(channels.items[0].ranges[0]).toEqual({ start: '2026-08-24T00:00:00Z', end: '2026-08-24T00:30:00Z' })
+    expect(manifest.blocks[0]).toEqual({ start: '2026-08-24T00:00:00Z', durationSeconds: 1800, url: '/playback/get?x=1' })
+    expect(httpMock.get).toHaveBeenNthCalledWith(1, '/recordings/overview')
+    expect(httpMock.get).toHaveBeenNthCalledWith(2, '/recordings/channels')
+    expect(httpMock.get).toHaveBeenNthCalledWith(3, '/recordings/channels/channel-1/manifest', {
+      params: { start: '2026-08-24T00:00:00Z' },
+    })
+  })
+
+  it('序列化清理范围并保留预览错误代码', async () => {
+    httpMock.post.mockResolvedValue({ data: { deleted_count: 2, skipped_active_count: 1, reclaimed_bytes: 4096 } })
+    httpMock.get.mockRejectedValue({ response: { data: { detail: { code: 'RECORDING_GAP', message: '该时间段无录像' } } } })
+    const api = adminApi as typeof adminApi & {
+      cleanupRecordings: (value: { channelIds: string[]; cutoff: string }) => Promise<any>
+      getRecordingManifest: (channelId: string, start: string) => Promise<any>
+    }
+
+    const cleanup = await api.cleanupRecordings({ channelIds: ['channel-2', 'channel-1'], cutoff: '2026-08-24T00:00:00Z' })
+    await expect(api.getRecordingManifest('channel-1', '2026-08-24T00:30:00Z')).rejects.toMatchObject({
+      code: 'RECORDING_GAP', message: '该时间段无录像',
+    })
+
+    expect(cleanup).toEqual({ deletedCount: 2, skippedActiveCount: 1, reclaimedBytes: 4096 })
+    expect(httpMock.post).toHaveBeenCalledWith('/recordings/cleanup', {
+      channel_ids: ['channel-2', 'channel-1'], cutoff: '2026-08-24T00:00:00Z',
+    })
+  })
+
+  it('将未知预览错误收敛为录像服务不可用', async () => {
+    httpMock.get.mockRejectedValue({ response: { data: { detail: { code: 'INTERNAL_PATH', message: 'private details' } } } })
+    const api = adminApi as typeof adminApi & { getRecordingManifest: (channelId: string, start: string) => Promise<any> }
+
+    await expect(api.getRecordingManifest('channel-1', '2026-08-24T00:00:00Z')).rejects.toMatchObject({
+      code: 'RECORDER_UNAVAILABLE', message: '录像服务暂不可用',
+    })
+  })
+})

@@ -204,6 +204,7 @@ def test_recording_admin_routes_are_registered() -> None:
     expected = {
         "/api/v1/admin/recordings/overview",
         "/api/v1/admin/recordings/channels",
+        "/api/v1/admin/recordings/channels/{channel_id}/manifest",
         "/api/v1/admin/recordings/cleanup",
     }
     assert expected <= set(app.openapi()["paths"])
@@ -216,6 +217,12 @@ async def test_recording_admin_routes_require_an_authenticated_admin() -> None:
     ) as client:
         assert (await client.get("/api/v1/admin/recordings/overview")).status_code == 401
         assert (await client.get("/api/v1/admin/recordings/channels")).status_code == 401
+        assert (
+            await client.get(
+                "/api/v1/admin/recordings/channels/00000000-0000-0000-0000-000000000001/manifest",
+                params={"start": "2026-08-24T08:00:00Z"},
+            )
+        ).status_code == 401
         assert (
             await client.post("/api/v1/admin/recordings/cleanup", json={"cutoff": "2026-08-24T08:00:00Z"})
         ).status_code == 401
@@ -307,6 +314,81 @@ async def test_recording_service_failure_degrades_without_failing_main_readiness
     assert channels.status_code == 200
     assert channels.json()["service_error"] == "录像服务暂不可用"
     assert len(channels.json()["items"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_admin_channel_status_exposes_playable_ranges_and_gaps(
+    admin_recording_api: tuple[AsyncClient, UUID, UUID],
+    recorder: FakeRecorderPlayback,
+) -> None:
+    client, news_id, _ = admin_recording_api
+    now = datetime.now(UTC).replace(microsecond=0)
+    recorder.timespans = {
+        "live/news": [
+            RecordingTimespan(now - timedelta(hours=2), now - timedelta(hours=1)),
+            RecordingTimespan(now - timedelta(minutes=30), now - timedelta(minutes=5)),
+        ]
+    }
+    await login(client)
+
+    response = await client.get("/api/v1/admin/recordings/channels")
+
+    assert response.status_code == 200
+    news = next(item for item in response.json()["items"] if item["channel_id"] == str(news_id))
+    assert news["ranges"] == [
+        {
+            "start": (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
+            "end": (now - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+        },
+        {
+            "start": (now - timedelta(minutes=30)).isoformat().replace("+00:00", "Z"),
+            "end": (now - timedelta(minutes=5)).isoformat().replace("+00:00", "Z"),
+        },
+    ]
+    assert news["gaps"][1] == {
+        "start": (now - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+        "end": (now - timedelta(minutes=30)).isoformat().replace("+00:00", "Z"),
+    }
+    assert news["gaps"][0]["end"] == (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+    assert news["gaps"][2]["start"] == (now - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+
+
+@pytest.mark.asyncio
+async def test_admin_manifest_reuses_terminal_catchup_blocks_and_errors(
+    admin_recording_api: tuple[AsyncClient, UUID, UUID],
+    recorder: FakeRecorderPlayback,
+) -> None:
+    client, news_id, _ = admin_recording_api
+    now = datetime.now(UTC).replace(microsecond=0)
+    recorder.timespans = {
+        "/live/news": [RecordingTimespan(now - timedelta(minutes=45), now - timedelta(minutes=5))]
+    }
+    await login(client)
+    start = (now - timedelta(minutes=40)).isoformat().replace("+00:00", "Z")
+
+    response = await client.get(
+        f"/api/v1/admin/recordings/channels/{news_id}/manifest", params={"start": start}
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["requested_start"] == start
+    assert payload["blocks"][0]["url"].startswith("/playback/get?")
+    assert "recorder-mediamtx" not in payload["blocks"][0]["url"]
+
+    future = await client.get(
+        f"/api/v1/admin/recordings/channels/{news_id}/manifest",
+        params={"start": (now + timedelta(minutes=1)).isoformat().replace("+00:00", "Z")},
+    )
+    gap = await client.get(
+        f"/api/v1/admin/recordings/channels/{news_id}/manifest",
+        params={"start": (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z")},
+    )
+
+    assert future.status_code == 422
+    assert future.json()["detail"]["code"] == "TIME_IN_FUTURE"
+    assert gap.status_code == 409
+    assert gap.json()["detail"]["code"] == "RECORDING_GAP"
 
 
 @pytest.mark.asyncio

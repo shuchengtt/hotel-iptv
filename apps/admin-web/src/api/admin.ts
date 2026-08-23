@@ -1,4 +1,5 @@
 import http from '@/api/http'
+import { RecordingApiError } from '@/types/contracts'
 import type {
   AnnouncementCreate,
   AnnouncementDraft,
@@ -21,6 +22,12 @@ import type {
   RuntimeLogPage,
   RuntimeStream,
   RuntimeSummary,
+  RecordingChannelsResponse,
+  RecordingCleanupRequest,
+  RecordingCleanupResult,
+  RecordingManifest,
+  RecordingOverview,
+  RecordingPreviewErrorCode,
   TerminalStatus,
   VodEpisodeCreate,
   VodEpisodeDraft,
@@ -240,6 +247,49 @@ interface TerminalStatusApi {
   online: boolean
 }
 
+interface RecordingTimeRangeApi { start: string; end: string }
+
+interface RecordingOverviewApi {
+  state: RecordingOverview['state']
+  retention_hours: number
+  total_bytes: number | null
+  used_bytes: number | null
+  free_bytes: number | null
+  pause_threshold_bytes: number | null
+  estimated_writable_seconds: number | null
+  recorder: { state: string; last_error: string | null }
+  alert: string | null
+  service_error: string | null
+}
+
+interface RecordingChannelApi {
+  channel_id: string
+  number: number
+  name: string
+  recorder_state: string
+  earliest: string | null
+  latest: string | null
+  playable_seconds: number
+  gap_count: number
+  last_write: string | null
+  ranges: RecordingTimeRangeApi[]
+  gaps: RecordingTimeRangeApi[]
+}
+
+interface RecordingManifestApi {
+  requested_start: string
+  actual_start: string
+  latest: string
+  blocks: Array<{ start: string; duration_seconds: number; url: string }>
+  next_available_start: string | null
+}
+
+interface RecordingCleanupResultApi {
+  deleted_count: number
+  skipped_active_count: number
+  reclaimed_bytes: number
+}
+
 function mapHotel(value: HotelApi): HotelDraft {
   return {
     id: value.id,
@@ -346,6 +396,37 @@ function mapRuntimeLog(value: RuntimeLogApi): RuntimeLog {
     details: { ...value.details },
     createdAt: value.created_at,
   }
+}
+
+function mapRecordingOverview(value: RecordingOverviewApi): RecordingOverview {
+  return {
+    state: value.state,
+    retentionHours: value.retention_hours,
+    totalBytes: value.total_bytes,
+    usedBytes: value.used_bytes,
+    freeBytes: value.free_bytes,
+    pauseThresholdBytes: value.pause_threshold_bytes,
+    estimatedWritableSeconds: value.estimated_writable_seconds,
+    recorder: { state: value.recorder.state, lastError: value.recorder.last_error },
+    alert: value.alert,
+    serviceError: value.service_error,
+  }
+}
+
+function mapRecordingError(error: unknown): RecordingApiError {
+  const detail = (error as { response?: { data?: { detail?: unknown } } }).response?.data?.detail
+  if (detail && typeof detail === 'object' && 'code' in detail && 'message' in detail) {
+    const code = (detail as { code?: unknown }).code
+    const message = (detail as { message?: unknown }).message
+    const knownCodes: RecordingPreviewErrorCode[] = [
+      'RECORDER_UNAVAILABLE', 'NO_RECORDING', 'TIME_EXPIRED', 'TIME_IN_FUTURE',
+      'RECORDING_GAP', 'CHANNEL_NOT_AVAILABLE', 'INVALID_TIMESTAMP',
+    ]
+    if (typeof code === 'string' && typeof message === 'string' && knownCodes.includes(code as RecordingPreviewErrorCode)) {
+      return new RecordingApiError(code as RecordingPreviewErrorCode, message)
+    }
+  }
+  return new RecordingApiError('RECORDER_UNAVAILABLE', '录像服务暂不可用')
 }
 
 function hotelPatch(value: HotelDraftPatch): Record<string, unknown> {
@@ -526,6 +607,64 @@ export const adminApi = {
   listAnnouncements,
   listVodTitles,
   updateHotel,
+
+  async getRecordingOverview(): Promise<RecordingOverview> {
+    const { data } = await http.get<RecordingOverviewApi>('/recordings/overview')
+    return mapRecordingOverview(data)
+  },
+
+  async listRecordingChannels(): Promise<RecordingChannelsResponse> {
+    const { data } = await http.get<{ items: RecordingChannelApi[]; service_error: string | null }>('/recordings/channels')
+    return {
+      items: data.items.map((item) => ({
+        channelId: item.channel_id,
+        number: item.number,
+        name: item.name,
+        recorderState: item.recorder_state,
+        earliest: item.earliest,
+        latest: item.latest,
+        playableSeconds: item.playable_seconds,
+        gapCount: item.gap_count,
+        lastWrite: item.last_write,
+        ranges: item.ranges.map((range) => ({ start: range.start, end: range.end })),
+        gaps: item.gaps.map((gap) => ({ start: gap.start, end: gap.end })),
+      })),
+      serviceError: data.service_error,
+    }
+  },
+
+  async getRecordingManifest(channelId: string, start: string): Promise<RecordingManifest> {
+    try {
+      const { data } = await http.get<RecordingManifestApi>(`/recordings/channels/${channelId}/manifest`, {
+        params: { start },
+      })
+      return {
+        requestedStart: data.requested_start,
+        actualStart: data.actual_start,
+        latest: data.latest,
+        blocks: data.blocks.map((block) => ({
+          start: block.start,
+          durationSeconds: block.duration_seconds,
+          url: block.url,
+        })),
+        nextAvailableStart: data.next_available_start,
+      }
+    } catch (error) {
+      throw mapRecordingError(error)
+    }
+  },
+
+  async cleanupRecordings(value: RecordingCleanupRequest): Promise<RecordingCleanupResult> {
+    const { data } = await http.post<RecordingCleanupResultApi>('/recordings/cleanup', compact({
+      channel_ids: value.channelIds,
+      cutoff: value.cutoff,
+    }))
+    return {
+      deletedCount: data.deleted_count,
+      skippedActiveCount: data.skipped_active_count,
+      reclaimedBytes: data.reclaimed_bytes,
+    }
+  },
 
   async updateHotelDraft(value: HotelDraftPatch): Promise<HotelDraft> {
     return updateHotel(value)

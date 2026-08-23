@@ -146,45 +146,11 @@ async def load_recording_ranges(
     )
 
 
-@router.get(
-    "/channels/{channel_id}/catchup/ranges",
-    response_model=CatchupRangesResponse,
-)
-async def catchup_ranges(
+async def build_catchup_manifest_response(
     channel_id: UUID,
-    _: Annotated[Terminal, Depends(require_terminal)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-    recorder: Annotated[RecorderPlaybackClient, Depends(get_recorder_playback_client)],
-) -> CatchupRangesResponse:
-    media_path = await resolve_published_media_path(db, channel_id)
-    window_end = datetime.now(UTC)
-    window_start = window_end - MAX_RECORDING_RETENTION
-    ranges = await load_recording_ranges(recorder, media_path, window_start, window_end)
-    return CatchupRangesResponse(
-        channel_id=channel_id,
-        window_start=window_start,
-        window_end=window_end,
-        earliest=ranges[0].start if ranges else None,
-        latest=ranges[-1].end if ranges else None,
-        ranges=[TimespanResponse(start=item.start, end=item.end) for item in ranges],
-        gaps=[
-            TimespanResponse(start=item.start, end=item.end)
-            for item in recording_gaps(ranges, window_start, window_end)
-        ],
-        status="available" if ranges else "empty",
-    )
-
-
-@router.get(
-    "/channels/{channel_id}/catchup/manifest",
-    response_model=CatchupManifestResponse,
-)
-async def catchup_manifest(
-    channel_id: UUID,
-    start: Annotated[datetime, Query()],
-    _: Annotated[Terminal, Depends(require_terminal)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-    recorder: Annotated[RecorderPlaybackClient, Depends(get_recorder_playback_client)],
+    start: datetime,
+    db: AsyncSession,
+    recorder: RecorderPlaybackClient | None = None,
 ) -> CatchupManifestResponse:
     requested_start = require_aware_utc(start)
     now = datetime.now(UTC)
@@ -203,7 +169,9 @@ async def catchup_manifest(
         )
 
     media_path = await resolve_published_media_path(db, channel_id)
-    ranges = await load_recording_ranges(recorder, media_path, window_start, now)
+    ranges = await load_recording_ranges(
+        recorder or get_recorder_playback_client(), media_path, window_start, now
+    )
     if not ranges:
         raise catchup_error(
             "NO_RECORDING",
@@ -256,3 +224,46 @@ async def catchup_manifest(
             else None
         ),
     )
+
+
+@router.get(
+    "/channels/{channel_id}/catchup/ranges",
+    response_model=CatchupRangesResponse,
+)
+async def catchup_ranges(
+    channel_id: UUID,
+    _: Annotated[Terminal, Depends(require_terminal)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    recorder: Annotated[RecorderPlaybackClient, Depends(get_recorder_playback_client)],
+) -> CatchupRangesResponse:
+    media_path = await resolve_published_media_path(db, channel_id)
+    window_end = datetime.now(UTC)
+    window_start = window_end - MAX_RECORDING_RETENTION
+    ranges = await load_recording_ranges(recorder, media_path, window_start, window_end)
+    return CatchupRangesResponse(
+        channel_id=channel_id,
+        window_start=window_start,
+        window_end=window_end,
+        earliest=ranges[0].start if ranges else None,
+        latest=ranges[-1].end if ranges else None,
+        ranges=[TimespanResponse(start=item.start, end=item.end) for item in ranges],
+        gaps=[
+            TimespanResponse(start=item.start, end=item.end)
+            for item in recording_gaps(ranges, window_start, window_end)
+        ],
+        status="available" if ranges else "empty",
+    )
+
+
+@router.get(
+    "/channels/{channel_id}/catchup/manifest",
+    response_model=CatchupManifestResponse,
+)
+async def catchup_manifest(
+    channel_id: UUID,
+    start: Annotated[datetime, Query()],
+    _: Annotated[Terminal, Depends(require_terminal)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    recorder: Annotated[RecorderPlaybackClient, Depends(get_recorder_playback_client)],
+) -> CatchupManifestResponse:
+    return await build_catchup_manifest_response(channel_id, start, db, recorder)

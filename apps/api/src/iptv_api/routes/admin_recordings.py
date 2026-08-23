@@ -17,6 +17,11 @@ from iptv_api.dependencies import (
     require_csrf,
 )
 from iptv_api.routes.terminal import normalized_published_media_path
+from iptv_api.routes.terminal_catchup import (
+    CatchupManifestResponse,
+    TimespanResponse,
+    build_catchup_manifest_response,
+)
 from iptv_api.services.audit import record_recording_cleanup
 from iptv_api.services.recording_storage import RecordingStorageError, validate_channel_path
 from iptv_api.services.recordings import (
@@ -83,6 +88,8 @@ class RecordingChannelResponse(BaseModel):
     playable_seconds: int
     gap_count: int
     last_write: datetime | None
+    ranges: list[TimespanResponse]
+    gaps: list[TimespanResponse]
 
     @field_serializer("earliest", "latest", "last_write")
     def serialize_time(self, value: datetime | None) -> str | None:
@@ -320,6 +327,7 @@ async def channels(
         except RecorderError:
             ranges = []
             service_error = RECORDING_SERVICE_ERROR
+        gaps = recording_gaps(ranges, window_start, now)
         rows.append(
             RecordingChannelResponse(
                 channel_id=channel.channel_id,
@@ -331,11 +339,26 @@ async def channels(
                 playable_seconds=int(
                     sum((value.end - value.start).total_seconds() for value in ranges)
                 ),
-                gap_count=len(recording_gaps(ranges, window_start, now)) if ranges else 0,
+                gap_count=len(gaps) if ranges else 0,
                 last_write=last_writes.get(channel.path),
+                ranges=[TimespanResponse(start=value.start, end=value.end) for value in ranges],
+                gaps=[TimespanResponse(start=value.start, end=value.end) for value in gaps],
             )
         )
     return RecordingChannelsResponse(items=rows, service_error=service_error)
+
+
+@router.get(
+    "/channels/{channel_id}/manifest",
+    response_model=CatchupManifestResponse,
+)
+async def manifest(
+    channel_id: UUID,
+    start: datetime,
+    _: Annotated[AdminSession, Depends(require_admin_session)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> CatchupManifestResponse:
+    return await build_catchup_manifest_response(channel_id, start, db)
 
 
 @router.post("/cleanup", response_model=CleanupResponse)

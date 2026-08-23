@@ -7,6 +7,7 @@ import {
   Key,
   Monitor,
   OfficeBuilding,
+  VideoCameraFilled,
   VideoCamera,
 } from '@element-plus/icons-vue'
 import PublishBar from '@/components/PublishBar.vue'
@@ -16,6 +17,7 @@ const navigation = [
   { path: '/hotel', label: '酒店信息', icon: OfficeBuilding },
   { path: '/channels', label: '频道管理', icon: VideoCamera },
   { path: '/vod', label: '本地资源', icon: Film },
+  { path: '/recordings', label: '录像管理', icon: VideoCameraFilled },
   { path: '/announcements', label: '公告管理', icon: Bell },
   { path: '/terminals', label: '终端管理', icon: Monitor },
   { path: '/publish-history', label: '发布记录', icon: Clock },

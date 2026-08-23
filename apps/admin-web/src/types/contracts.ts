@@ -100,6 +100,84 @@ export interface VodStorageUsage {
   episodeCount: number
 }
 
+export interface RecordingTimeRange {
+  start: string
+  end: string
+}
+
+export interface RecordingOverview {
+  state: 'normal' | 'warning' | 'paused' | 'offline' | 'error'
+  retentionHours: number
+  totalBytes: number | null
+  usedBytes: number | null
+  freeBytes: number | null
+  pauseThresholdBytes: number | null
+  estimatedWritableSeconds: number | null
+  recorder: { state: string; lastError: string | null }
+  alert: string | null
+  serviceError: string | null
+}
+
+export interface RecordingChannelStatus {
+  channelId: string
+  number: number
+  name: string
+  recorderState: string
+  earliest: string | null
+  latest: string | null
+  playableSeconds: number
+  gapCount: number
+  lastWrite: string | null
+  ranges: RecordingTimeRange[]
+  gaps: RecordingTimeRange[]
+}
+
+export interface RecordingChannelsResponse {
+  items: RecordingChannelStatus[]
+  serviceError: string | null
+}
+
+export interface RecordingPlaybackBlock {
+  start: string
+  durationSeconds: number
+  url: string
+}
+
+export interface RecordingManifest {
+  requestedStart: string
+  actualStart: string
+  latest: string
+  blocks: RecordingPlaybackBlock[]
+  nextAvailableStart: string | null
+}
+
+export interface RecordingCleanupRequest {
+  channelIds?: string[]
+  cutoff?: string
+}
+
+export interface RecordingCleanupResult {
+  deletedCount: number
+  skippedActiveCount: number
+  reclaimedBytes: number
+}
+
+export type RecordingPreviewErrorCode =
+  | 'RECORDER_UNAVAILABLE'
+  | 'NO_RECORDING'
+  | 'TIME_EXPIRED'
+  | 'TIME_IN_FUTURE'
+  | 'RECORDING_GAP'
+  | 'CHANNEL_NOT_AVAILABLE'
+  | 'INVALID_TIMESTAMP'
+
+export class RecordingApiError extends Error {
+  constructor(public readonly code: RecordingPreviewErrorCode, message: string) {
+    super(message)
+    this.name = 'RecordingApiError'
+  }
+}
+
 export interface DraftSnapshot {
   hotel: HotelDraft
   channels: ChannelDraft[]

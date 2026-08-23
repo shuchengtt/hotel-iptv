@@ -1,0 +1,103 @@
+import ElementPlus, { ElMessageBox } from 'element-plus'
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const api = vi.hoisted(() => ({
+  getRecordingOverview: vi.fn(), listRecordingChannels: vi.fn(), cleanupRecordings: vi.fn(),
+}))
+vi.mock('@/api/admin', () => ({ adminApi: api }))
+import RecordingsView from '@/views/RecordingsView.vue'
+
+const overview = {
+  state: 'normal', retentionHours: 12, totalBytes: 1_073_741_824, usedBytes: 536_870_912,
+  freeBytes: 536_870_912, pauseThresholdBytes: 107_374_182, estimatedWritableSeconds: 3600,
+  recorder: { state: 'synced', lastError: null }, alert: null, serviceError: null,
+}
+const channels = {
+  serviceError: null,
+  items: [
+    {
+      channelId: 'channel-2', number: 2, name: '体育频道', recorderState: 'synced',
+      earliest: '2026-08-23T15:58:00Z', latest: '2026-08-23T16:05:00Z', playableSeconds: 420,
+      gapCount: 1, lastWrite: '2026-08-23T16:04:00Z',
+      ranges: [{ start: '2026-08-23T15:58:00Z', end: '2026-08-23T16:05:00Z' }],
+      gaps: [{ start: '2026-08-23T15:59:00Z', end: '2026-08-23T16:00:00Z' }],
+    },
+    {
+      channelId: 'channel-1', number: 1, name: '新闻频道', recorderState: 'synced',
+      earliest: null, latest: null, playableSeconds: 0, gapCount: 0, lastWrite: null, ranges: [], gaps: [],
+    },
+  ],
+}
+
+function mountView() {
+  return mount(RecordingsView, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+}
+
+describe('RecordingsView', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    vi.clearAllMocks()
+    api.getRecordingOverview.mockResolvedValue(structuredClone(overview))
+    api.listRecordingChannels.mockResolvedValue(structuredClone(channels))
+    api.cleanupRecordings.mockResolvedValue({ deletedCount: 2, skippedActiveCount: 1, reclaimedBytes: 4096 })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['normal', '录像正常'], ['offline', '磁盘离线'], ['paused', '录像已暂停'], ['error', '服务异常'],
+  ])('renders the %s capacity summary', async (state, label) => {
+    api.getRecordingOverview.mockResolvedValue({ ...overview, state })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain(label)
+    expect(wrapper.text()).toContain('512 MB / 1 GB')
+    wrapper.unmount()
+  })
+
+  it('orders channels deterministically and exposes unavailable range information', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const rows = wrapper.findAll('[data-testid^="recording-row-"]')
+    expect(rows.map((row) => row.attributes('data-testid'))).toEqual(['recording-row-channel-1', 'recording-row-channel-2'])
+    expect(wrapper.text()).toContain('存在 1 段不可播放区间')
+    wrapper.unmount()
+  })
+
+  it('confirms exact selected channel names and cutoff, then refreshes all recording data', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="select-recording-channel-2"]').trigger('click')
+    await wrapper.get('[data-testid="cleanup-recordings"]').trigger('click')
+    await flushPromises()
+
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      expect.stringContaining('体育频道'), '清理录像', expect.any(Object),
+    )
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      expect.stringContaining('2026-08-23T16:05:00Z'), '清理录像', expect.any(Object),
+    )
+    expect(api.cleanupRecordings).toHaveBeenCalledWith({ channelIds: ['channel-2'], cutoff: '2026-08-23T16:05:00Z' })
+    expect(api.getRecordingOverview).toHaveBeenCalledTimes(2)
+    expect(api.listRecordingChannels).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('stops polling while the document is hidden', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(api.getRecordingOverview).toHaveBeenCalledTimes(2)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(api.getRecordingOverview).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+})
