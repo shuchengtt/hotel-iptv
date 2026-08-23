@@ -133,6 +133,31 @@ public final class LegacyCatchupPlayerControllerTest {
         assertEquals(LegacyCatchupPlayerController.Status.PLAYING, controller.getState().getStatus());
     }
 
+    @Test public void oldProductionAdapterListenerIsRejectedAfterReplacementWhileNewListenerPlays() {
+        FakeRepository repository = new FakeRepository();
+        repository.ranges = available("one", 0L, 120000L);
+        repository.manifest = manifest(0L, 120000L, "/playback/get?one.mp4");
+        FakeEngine engine = new FakeEngine();
+        FakeExecutor executor = new FakeExecutor();
+        LegacyCatchupPlayerController controller = controller(repository, engine, executor);
+        executor.runAll();
+
+        GenerationBoundPlayerListener.Callback oldListener =
+                GenerationBoundPlayerListener.create(engine.lastGeneration, engine.listener);
+        controller.seekBySeconds(30L);
+        executor.runAll();
+        GenerationBoundPlayerListener.Callback newListener =
+                GenerationBoundPlayerListener.create(engine.lastGeneration, engine.listener);
+
+        oldListener.onPlaybackStateChanged(com.google.android.exoplayer2.Player.STATE_READY);
+        oldListener.onPlaybackStateChanged(com.google.android.exoplayer2.Player.STATE_ENDED);
+        oldListener.dispatchError("stale");
+        assertEquals(LegacyCatchupPlayerController.Status.LOADING, controller.getState().getStatus());
+
+        newListener.onPlaybackStateChanged(com.google.android.exoplayer2.Player.STATE_READY);
+        assertEquals(LegacyCatchupPlayerController.Status.PLAYING, controller.getState().getStatus());
+    }
+
     @Test public void callbacksAfterLatestAndReleaseCannotRevivePlayback() {
         FakeRepository repository = new FakeRepository();
         repository.ranges = available("one", 0L, 60000L);

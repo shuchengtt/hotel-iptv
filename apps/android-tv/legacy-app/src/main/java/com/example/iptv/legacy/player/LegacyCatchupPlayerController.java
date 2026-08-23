@@ -11,7 +11,6 @@ import com.example.iptv.legacy.model.Channel;
 import com.google.android.exoplayer2.DefaultLoadControl;
 import com.google.android.exoplayer2.ExoPlayer;
 import com.google.android.exoplayer2.MediaItem;
-import com.google.android.exoplayer2.PlaybackException;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.upstream.DefaultHttpDataSource;
@@ -276,24 +275,23 @@ public final class LegacyCatchupPlayerController {
     private static final class ExoEngine implements Engine {
         final ExoPlayer player;
         private Listener listener;
-        private long preparedGeneration;
+        private Player.Listener mediaListener;
+        private boolean released;
         ExoEngine(Context context) {
             player = new ExoPlayer.Builder(context).setLoadControl(new DefaultLoadControl.Builder()
                     .setBufferDurationsMs(5000, 30000, 1000, 2000).build()).build();
-            player.addListener(new Player.Listener() {
-                @Override public void onPlaybackStateChanged(int state) {
-                    if (listener == null) return;
-                    if (state == Player.STATE_READY) listener.onReady(preparedGeneration);
-                    else if (state == Player.STATE_ENDED) listener.onEnded(preparedGeneration);
-                }
-                @Override public void onPlayerError(PlaybackException error) {
-                    if (listener != null) listener.onError(preparedGeneration, error.getMessage());
-                }
-            });
         }
-        @Override public void setListener(Listener value) { listener = value; }
+        @Override public void setListener(Listener value) {
+            listener = value;
+            if (value == null) detachMediaListener();
+        }
         @Override public void prepare(String url, long positionMs, long generation) {
-            preparedGeneration = generation;
+            if (released || listener == null) return;
+            detachMediaListener();
+            player.stop();
+            player.clearMediaItems();
+            mediaListener = GenerationBoundPlayerListener.create(generation, listener);
+            player.addListener(mediaListener);
             ProgressiveMediaSource source = new ProgressiveMediaSource.Factory(new DefaultHttpDataSource.Factory()
                     .setAllowCrossProtocolRedirects(true)).createMediaSource(MediaItem.fromUri(url));
             player.setMediaSource(source, positionMs); player.prepare(); player.setPlayWhenReady(true);
@@ -303,6 +301,19 @@ public final class LegacyCatchupPlayerController {
         @Override public void play() { player.play(); }
         @Override public void pause() { player.pause(); }
         @Override public void retry() { player.prepare(); player.play(); }
-        @Override public void release() { player.release(); }
+        @Override public void release() {
+            if (released) return;
+            released = true;
+            detachMediaListener();
+            listener = null;
+            player.stop();
+            player.clearMediaItems();
+            player.release();
+        }
+        private void detachMediaListener() {
+            if (mediaListener == null) return;
+            player.removeListener(mediaListener);
+            mediaListener = null;
+        }
     }
 }
