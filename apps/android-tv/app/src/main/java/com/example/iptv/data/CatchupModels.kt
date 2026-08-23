@@ -102,8 +102,12 @@ data class CatchupManifest(
 ) {
     init {
         require(blocks.isNotEmpty()) { "回看清单必须包含分段" }
-        require(actualStart == requestedStart && actualStart == blocks.first().start) {
-            "回看实际开始时间必须等于请求时间和首个分段起点"
+        val firstBlock = blocks.first()
+        require(actualStart == firstBlock.start) {
+            "回看实际开始时间必须等于首个分段起点"
+        }
+        require(actualStart <= requestedStart && requestedStart < firstBlock.end) {
+            "首个回看分段必须覆盖请求时间"
         }
         require(blocks.zipWithNext().all { (left, right) -> left.end == right.start }) {
             "回看分段必须连续且不能跨越录像空档"

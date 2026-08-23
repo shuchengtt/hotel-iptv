@@ -1,6 +1,7 @@
 package com.example.iptv.data
 
 import java.time.Instant
+import com.example.iptv.player.CatchupTimeline
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
@@ -53,6 +54,27 @@ class CatchupRepositoryTest {
             assertEquals(requested, result.requestedStart)
             assertEquals(Instant.parse("2026-08-24T00:30:00Z"), result.nextAvailableStart)
             assertEquals(30.0, result.blocks.single().durationSeconds, 0.0)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `keyframe aligned manifest preserves requested time and starts at actual block time`() = runTest {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(keyframeAlignedManifestJson()))
+        server.start()
+        try {
+            val result = HttpTerminalApi().fetchCatchupManifest(
+                server.url("/").toString(),
+                TerminalCredentials("device-1", "token-1"),
+                "channel-1",
+                Instant.parse("2026-08-24T00:00:30Z"),
+            )
+
+            assertEquals(Instant.parse("2026-08-24T00:00:30Z"), result.requestedStart)
+            assertEquals(Instant.parse("2026-08-24T00:00:00Z"), result.actualStart)
+            assertEquals(result.blocks.single().start, CatchupTimeline.initialPlaybackStart(result))
         } finally {
             server.shutdown()
         }
@@ -279,5 +301,15 @@ private fun manifestJson() = """
       "latest":"2026-08-24T00:40:00Z",
       "blocks":[{"start":"2026-08-24T00:00:30Z","duration_seconds":30.0,"url":"/playback/channel-1.mp4"}],
       "next_available_start":"2026-08-24T00:30:00Z"
+    }
+""".trimIndent()
+
+private fun keyframeAlignedManifestJson() = """
+    {
+      "requested_start":"2026-08-24T00:00:30Z",
+      "actual_start":"2026-08-24T00:00:00Z",
+      "latest":"2026-08-24T00:01:00Z",
+      "blocks":[{"start":"2026-08-24T00:00:00Z","duration_seconds":60.0,"url":"/playback/channel-1.mp4"}],
+      "next_available_start":null
     }
 """.trimIndent()

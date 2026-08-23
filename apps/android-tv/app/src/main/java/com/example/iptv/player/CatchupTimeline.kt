@@ -1,6 +1,7 @@
 package com.example.iptv.player
 
 import com.example.iptv.data.CatchupBlock
+import com.example.iptv.data.CatchupManifest
 import com.example.iptv.data.CatchupRange
 import com.example.iptv.data.CatchupRanges
 import java.time.Duration
@@ -43,6 +44,8 @@ object CatchupTimeline {
         ?.end
         ?.minusNanos(1)
         ?.truncatedTo(ChronoUnit.MINUTES)
+
+    fun initialPlaybackStart(manifest: CatchupManifest): Instant = manifest.actualStart
 
     fun seek(position: Instant, seconds: Long, ranges: List<CatchupRange>): CatchupSeekResult {
         val currentIndex = ranges.indexOfFirst { it.contains(position) }
