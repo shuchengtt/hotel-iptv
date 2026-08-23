@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -24,6 +25,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.example.iptv.SessionState
+import com.example.iptv.IptvApplication
 import com.example.iptv.data.TerminalCredentials
 import com.example.iptv.data.WeatherState
 import com.example.iptv.data.VodResumeStorage
@@ -35,6 +37,7 @@ object Routes {
     const val SETUP = "setup"
     const val WELCOME = "welcome"
     const val LIVE = "live"
+    const val CATCHUP = "catchup/{channelId}"
     const val HOTEL = "hotel"
     const val ANNOUNCEMENTS = "announcements"
     const val ANNOUNCEMENT_DETAIL = "announcements/{announcementId}"
@@ -42,10 +45,11 @@ object Routes {
     const val VOD_DETAIL = "vod/{titleId}"
     const val VOD_PLAYER = "vod/{titleId}/{episodeId}/play"
     const val POST_REGISTRATION_START = WELCOME
-    val all = setOf(SETUP, WELCOME, LIVE, HOTEL, ANNOUNCEMENTS, ANNOUNCEMENT_DETAIL, VOD, VOD_DETAIL, VOD_PLAYER)
+    val all = setOf(SETUP, WELCOME, LIVE, CATCHUP, HOTEL, ANNOUNCEMENTS, ANNOUNCEMENT_DETAIL, VOD, VOD_DETAIL, VOD_PLAYER)
     fun announcementDetail(id: String) = "announcements/$id"
     fun vodDetail(id: String) = "vod/$id"
     fun vodPlayer(titleId: String, episodeId: String) = "vod/$titleId/$episodeId/play"
+    fun catchup(channelId: String) = "catchup/$channelId"
 }
 
 @Composable
@@ -95,6 +99,7 @@ private fun PublishedNavigation(
     vodResumeStore: VodResumeStorage,
 ) {
     val nav = rememberNavController()
+    val application = LocalContext.current.applicationContext as IptvApplication
     LaunchedEffect(state.config.version) {
         vodResumeStore.prune(state.config.vod.flatMap { it.episodes }.map { it.id }.toSet())
     }
@@ -110,7 +115,30 @@ private fun PublishedNavigation(
                     onVod = { nav.navigate(Routes.VOD) },
                 )
             }
-            composable(Routes.LIVE) { LiveTvScreen(state.config.channels, nav::popBackStack) }
+            composable(Routes.LIVE) {
+                LiveTvScreen(
+                    channels = state.config.channels,
+                    onOpenCatchup = { channelId -> nav.navigate(Routes.catchup(channelId)) },
+                    onBack = nav::popBackStack,
+                )
+            }
+            composable(Routes.CATCHUP) { entry ->
+                val channelId = entry.arguments?.getString("channelId")
+                if (channelId != null && state.config.channels.any { it.id == channelId }) {
+                    CatchupScreen(
+                        channels = state.config.channels,
+                        startChannelId = channelId,
+                        repository = application.catchupRepository,
+                        onBackToLive = {
+                            nav.navigate(Routes.LIVE) {
+                                popUpTo(Routes.LIVE) { inclusive = true }
+                            }
+                        },
+                    )
+                } else {
+                    StatusScreen("回看频道不存在")
+                }
+            }
             composable(Routes.HOTEL) { HotelScreen(state.config.hotel, nav::popBackStack) }
             composable(Routes.ANNOUNCEMENTS) {
                 AnnouncementListScreen(

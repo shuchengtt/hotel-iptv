@@ -3,6 +3,7 @@ package com.example.iptv
 import android.app.Application
 import com.example.iptv.data.ConfigDatabase
 import com.example.iptv.data.ConfigSocket
+import com.example.iptv.data.DefaultCatchupRepository
 import com.example.iptv.data.DefaultConfigRepository
 import com.example.iptv.data.DefaultWeatherRepository
 import com.example.iptv.data.HttpTerminalApi
@@ -20,6 +21,8 @@ class IptvApplication : Application() {
     lateinit var repository: DefaultConfigRepository
         private set
     lateinit var weatherRepository: DefaultWeatherRepository
+        private set
+    lateinit var catchupRepository: DefaultCatchupRepository
         private set
     lateinit var vodResumeStore: VodResumeStore
         private set
@@ -40,5 +43,6 @@ class IptvApplication : Application() {
             appVersion = BuildConfig.VERSION_NAME,
         )
         weatherRepository = DefaultWeatherRepository(settings, api)
+        catchupRepository = DefaultCatchupRepository(settings, api)
     }
 }

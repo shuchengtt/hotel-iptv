@@ -1,0 +1,242 @@
+package com.example.iptv.player
+
+import com.example.iptv.data.CatchupAvailability
+import com.example.iptv.data.CatchupBlock
+import com.example.iptv.data.CatchupManifest
+import com.example.iptv.data.CatchupRange
+import com.example.iptv.data.CatchupRanges
+import com.example.iptv.data.CatchupRepository
+import com.example.iptv.domain.Channel
+import java.time.Instant
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CatchupPlayerControllerTest {
+    private val start = Instant.parse("2026-08-24T00:00:00Z")
+
+    @Test
+    fun `loads first recorded block with recorded media buffering and one player`() = runTest {
+        val engine = FakeCatchupEngine()
+        val controller = CatchupPlayerController(
+            channels = channels(),
+            startChannelId = "c1",
+            repository = FakeCatchupRepository(start),
+            engineFactory = CatchupPlaybackEngineFactory { engine },
+            scope = this,
+        )
+
+        advanceUntilIdle()
+
+        assertEquals(5_000, RecordedPlaybackTuning.MIN_BUFFER_MS)
+        assertEquals(30_000, RecordedPlaybackTuning.MAX_BUFFER_MS)
+        assertEquals("https://iptv.local/c1/first.mp4", engine.preparedUrl)
+        assertEquals(0L, engine.preparedPositionMs)
+        assertEquals(1, engine.prepareCount)
+        assertEquals(1, controller.ownedPlayerCount)
+        assertFalse(engine.released)
+    }
+
+    @Test
+    fun `play pause and thirty second seek fetches a fresh manifest`() = runTest {
+        val repository = FakeCatchupRepository(start)
+        val engine = FakeCatchupEngine()
+        val controller = controller(repository, engine)
+        advanceUntilIdle()
+
+        controller.togglePlayPause()
+        assertEquals(1, engine.pauseCount)
+        controller.togglePlayPause()
+        assertEquals(1, engine.playCount)
+        controller.seekBySeconds(30)
+        advanceUntilIdle()
+
+        assertEquals(listOf(start, start.plusSeconds(30)), repository.manifestRequests)
+        assertEquals("https://iptv.local/c1/second.mp4", engine.preparedUrl)
+        assertEquals(0L, engine.preparedPositionMs)
+
+        controller.retry()
+        advanceUntilIdle()
+        assertEquals(start.plusSeconds(30), repository.manifestRequests.last())
+    }
+
+    @Test
+    fun `block end advances then surfaces recording gap and latest`() = runTest {
+        val repository = FakeCatchupRepository(start)
+        val engine = FakeCatchupEngine()
+        val controller = controller(repository, engine)
+        advanceUntilIdle()
+
+        engine.listener.onEnded()
+        assertEquals("https://iptv.local/c1/second.mp4", engine.preparedUrl)
+        engine.listener.onEnded()
+        assertEquals(CatchupPlaybackStatus.GAP, controller.state.value.status)
+        assertEquals(start.plusSeconds(90), controller.state.value.nextAvailableStart)
+
+        controller.selectTime(start.plusSeconds(90))
+        advanceUntilIdle()
+        engine.listener.onEnded()
+        assertEquals(CatchupPlaybackStatus.LATEST, controller.state.value.status)
+        assertEquals(start.plusSeconds(120), controller.state.value.playbackTime)
+    }
+
+    @Test
+    fun `switching channel preserves absolute time when it remains recorded`() = runTest {
+        val repository = FakeCatchupRepository(start)
+        val engine = FakeCatchupEngine()
+        val controller = controller(repository, engine)
+        advanceUntilIdle()
+
+        controller.seekBySeconds(30)
+        advanceUntilIdle()
+        controller.selectChannel("c2")
+        advanceUntilIdle()
+
+        assertEquals("c2", controller.state.value.channel.id)
+        assertEquals(start.plusSeconds(30), repository.manifestRequests.last())
+        assertEquals("https://iptv.local/c2/second.mp4", engine.preparedUrl)
+    }
+
+    @Test
+    fun `superseded async result cannot replace newer channel and release clears ownership`() = runTest {
+        val repository = DelayedCatchupRepository(start)
+        val engine = FakeCatchupEngine()
+        val controller = CatchupPlayerController(
+            channels = channels(),
+            startChannelId = "c1",
+            repository = repository,
+            engineFactory = CatchupPlaybackEngineFactory { engine },
+            scope = this,
+        )
+        advanceUntilIdle()
+        controller.selectChannel("c2")
+        repository.complete("c2")
+        advanceUntilIdle()
+        repository.complete("c1")
+        advanceUntilIdle()
+
+        assertEquals("c2", controller.state.value.channel.id)
+        assertEquals("https://iptv.local/c2/first.mp4", engine.preparedUrl)
+        controller.release()
+        assertTrue(engine.released)
+        assertNull(controller.activePlayer.value)
+        assertEquals(0, controller.ownedPlayerCount)
+    }
+
+    private fun TestScope.controller(repository: CatchupRepository, engine: FakeCatchupEngine) = CatchupPlayerController(
+        channels = channels(),
+        startChannelId = "c1",
+        repository = repository,
+        engineFactory = CatchupPlaybackEngineFactory { engine },
+        scope = this,
+    )
+
+    private fun channels() = listOf(channel("c1", 1), channel("c2", 2))
+
+    private fun channel(id: String, number: Int) = Channel(
+        id = id,
+        number = number,
+        name = "频道 $number",
+        slug = id,
+        sortOrder = number,
+        rtspUrl = "rtsp://iptv.local/$id",
+    )
+}
+
+private class FakeCatchupEngine : CatchupPlaybackEngine {
+    override var listener: CatchupPlaybackEngine.Listener = CatchupPlaybackEngine.Listener.NONE
+    override val player = null
+    override var isPlaying = true
+    var preparedUrl: String? = null
+    var preparedPositionMs: Long? = null
+    var prepareCount = 0
+    var playCount = 0
+    var pauseCount = 0
+    var released = false
+
+    override fun prepare(url: String, startPositionMs: Long) {
+        preparedUrl = url
+        preparedPositionMs = startPositionMs
+        prepareCount += 1
+        isPlaying = true
+    }
+
+    override fun play() { isPlaying = true; playCount += 1 }
+    override fun pause() { isPlaying = false; pauseCount += 1 }
+    override fun retry() = Unit
+    override fun release() { released = true }
+}
+
+private open class FakeCatchupRepository(private val start: Instant) : CatchupRepository {
+    val manifestRequests = mutableListOf<Instant>()
+
+    override suspend fun fetchRanges(channelId: String): CatchupRanges = ranges(channelId)
+
+    override suspend fun fetchManifest(channelId: String, start: Instant): CatchupManifest {
+        manifestRequests += start
+        return manifest(channelId, start)
+    }
+
+    protected fun ranges(channelId: String): CatchupRanges {
+        val window = CatchupRange(this.start, this.start.plusSeconds(120))
+        val playable = listOf(
+            CatchupRange(this.start, this.start.plusSeconds(60)),
+            CatchupRange(this.start.plusSeconds(90), this.start.plusSeconds(120)),
+        )
+        return CatchupRanges(
+            channelId = channelId,
+            window = window,
+            earliest = playable.first().start,
+            latest = playable.last().end,
+            ranges = playable,
+            gaps = listOf(CatchupRange(this.start.plusSeconds(60), this.start.plusSeconds(90))),
+            status = CatchupAvailability.AVAILABLE,
+        )
+    }
+
+    protected fun manifest(channelId: String, requested: Instant): CatchupManifest {
+        val base = when {
+            requested < start.plusSeconds(30) -> start
+            requested < start.plusSeconds(60) -> start.plusSeconds(30)
+            else -> start.plusSeconds(90)
+        }
+        val duration = 30.0
+        val blocks = if (base == start) {
+            listOf(
+                CatchupBlock(start, duration, "https://iptv.local/$channelId/first.mp4"),
+                CatchupBlock(start.plusSeconds(30), duration, "https://iptv.local/$channelId/second.mp4"),
+            )
+        } else {
+            listOf(CatchupBlock(base, duration, "https://iptv.local/$channelId/second.mp4"))
+        }
+        return CatchupManifest(
+            requestedStart = requested,
+            actualStart = base,
+            latest = start.plusSeconds(120),
+            blocks = blocks,
+            nextAvailableStart = if (base < start.plusSeconds(60)) start.plusSeconds(90) else null,
+        )
+    }
+}
+
+private class DelayedCatchupRepository(start: Instant) : FakeCatchupRepository(start) {
+    private val replies = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
+
+    override suspend fun fetchManifest(channelId: String, start: Instant): CatchupManifest {
+        withContext(NonCancellable) { replies.getOrPut(channelId) { kotlinx.coroutines.CompletableDeferred() }.await() }
+        return manifest(channelId, start)
+    }
+
+    fun complete(channelId: String) {
+        replies.getOrPut(channelId) { kotlinx.coroutines.CompletableDeferred() }.complete(Unit)
+    }
+}

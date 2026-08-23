@@ -16,8 +16,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -39,7 +41,11 @@ import com.example.iptv.player.PlaybackStatus
 import com.example.iptv.player.PlayerController
 
 @Composable
-fun LiveTvScreen(channels: List<Channel>, onBack: () -> Unit) {
+fun LiveTvScreen(
+    channels: List<Channel>,
+    onOpenCatchup: (String) -> Unit,
+    onBack: () -> Unit,
+) {
     if (channels.isEmpty()) {
         StatusScreen("当前发布配置没有可播放频道")
         return
@@ -52,6 +58,7 @@ fun LiveTvScreen(channels: List<Channel>, onBack: () -> Unit) {
     }
     val state by controller.state.collectAsStateWithLifecycle()
     val activePlayer by controller.activePlayer.collectAsStateWithLifecycle()
+    var actionLayerVisible by remember { mutableStateOf(false) }
     DisposableEffect(controller) { onDispose(controller::release) }
     LaunchedEffect(Unit) { keyFocus.requestFocus() }
 
@@ -68,8 +75,13 @@ fun LiveTvScreen(channels: List<Channel>, onBack: () -> Unit) {
                     KeyEvent.KEYCODE_CHANNEL_DOWN -> controller.channelDown()
                     KeyEvent.KEYCODE_DPAD_UP -> if (state.channelListVisible) return@onPreviewKeyEvent false else controller.channelUp()
                     KeyEvent.KEYCODE_DPAD_DOWN -> if (state.channelListVisible) return@onPreviewKeyEvent false else controller.channelDown()
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> controller.toggleChannelList()
-                    KeyEvent.KEYCODE_BACK -> onBack()
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU -> {
+                        if (!state.channelListVisible) actionLayerVisible = !actionLayerVisible
+                        else return@onPreviewKeyEvent false
+                    }
+                    KeyEvent.KEYCODE_BACK -> {
+                        if (actionLayerVisible) actionLayerVisible = false else onBack()
+                    }
                     in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
                         controller.onDigit(event.nativeKeyEvent.keyCode - KeyEvent.KEYCODE_0)
                     }
@@ -126,6 +138,38 @@ fun LiveTvScreen(channels: List<Channel>, onBack: () -> Unit) {
                     ) {
                         Text("${channel.number}  ${channel.name}", modifier = Modifier.fillMaxWidth())
                     }
+                }
+            }
+        }
+        if (actionLayerVisible) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(360.dp)
+                    .background(Color(0xEE101418))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                liveActionLabels.forEach { label ->
+                    Button(
+                        onClick = {
+                            when (label) {
+                                "频道列表" -> {
+                                    actionLayerVisible = false
+                                    controller.toggleChannelList()
+                                }
+                                "回看" -> releaseLiveThenOpenCatchup(
+                                    releaseLive = controller::release,
+                                    openCatchup = { onOpenCatchup(state.channel.id) },
+                                )
+                                "返回首页" -> {
+                                    controller.release()
+                                    onBack()
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().tvFocusBorder(),
+                    ) { Text(label, modifier = Modifier.fillMaxWidth()) }
                 }
             }
         }

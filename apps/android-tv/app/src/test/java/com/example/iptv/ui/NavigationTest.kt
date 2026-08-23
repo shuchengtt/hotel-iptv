@@ -12,6 +12,7 @@ class NavigationTest {
                 "setup",
                 "welcome",
                 "live",
+                "catchup/{channelId}",
                 "hotel",
                 "announcements",
                 "announcements/{announcementId}",

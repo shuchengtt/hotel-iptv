@@ -22,15 +22,21 @@ class LiveTvNavigationTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
-    fun channelKeysWrapAndOkShowsChannelList() {
+    fun channelKeysWrapAndOkShowsLiveActions() {
         compose.setContent {
-            MaterialTheme { LiveTvScreen(listOf(channel(1), channel(2)), onBack = {}) }
+            MaterialTheme {
+                LiveTvScreen(
+                    channels = listOf(channel(1), channel(2)),
+                    onOpenCatchup = {},
+                    onBack = {},
+                )
+            }
         }
         compose.onNodeWithText("1  频道 1").assertIsDisplayed()
         compose.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
         compose.onNodeWithText("2  频道 2").assertIsDisplayed()
         compose.onRoot().performKeyInput { pressKey(Key.Enter) }
-        compose.onNodeWithText("频道列表").assertIsDisplayed()
+        compose.onNodeWithText("回看").assertIsDisplayed()
     }
 
     private fun channel(number: Int) = Channel(
