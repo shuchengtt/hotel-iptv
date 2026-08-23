@@ -29,7 +29,7 @@ public final class LegacyCatchupPlayerControllerTest {
         executor.runAll();
         assertEquals("/playback/get?one.mp4", engine.lastUrl);
         assertEquals(1, controller.getOwnedPlayerCount());
-        engine.ready();
+        engine.ready(engine.lastGeneration);
         controller.togglePlayPause();
         assertFalse(engine.playing);
         controller.togglePlayPause();
@@ -97,6 +97,84 @@ public final class LegacyCatchupPlayerControllerTest {
         assertEquals(30000L, engine.lastPosition);
     }
 
+    @Test public void oldCallbacksAfterSeekChannelAndBlockReplacementAreIgnored() {
+        FakeRepository repository = new FakeRepository();
+        repository.ranges = available("one", 0L, 120000L);
+        repository.manifest = twoBlockManifest("/playback/get?one");
+        FakeEngine engine = new FakeEngine();
+        FakeExecutor executor = new FakeExecutor();
+        LegacyCatchupPlayerController controller = controller(repository, engine, executor);
+        executor.runAll();
+        long first = engine.lastGeneration;
+
+        controller.seekBySeconds(30L);
+        executor.runAll();
+        long seek = engine.lastGeneration;
+        engine.ready(first);
+        engine.error(first, "old seek error");
+        assertEquals(LegacyCatchupPlayerController.Status.LOADING, controller.getState().getStatus());
+
+        repository.ranges = available("two", 0L, 120000L);
+        repository.manifest = twoBlockManifest("/playback/get?two");
+        controller.selectChannel("two");
+        executor.runAll();
+        long channel = engine.lastGeneration;
+        engine.ready(seek);
+        engine.error(seek, "old channel error");
+        assertEquals(LegacyCatchupPlayerController.Status.LOADING, controller.getState().getStatus());
+
+        engine.ended(channel);
+        long block = engine.lastGeneration;
+        assertTrue(block > channel);
+        engine.ended(channel);
+        engine.error(channel, "old block error");
+        assertEquals(LegacyCatchupPlayerController.Status.LOADING, controller.getState().getStatus());
+        engine.ready(block);
+        assertEquals(LegacyCatchupPlayerController.Status.PLAYING, controller.getState().getStatus());
+    }
+
+    @Test public void callbacksAfterLatestAndReleaseCannotRevivePlayback() {
+        FakeRepository repository = new FakeRepository();
+        repository.ranges = available("one", 0L, 60000L);
+        repository.manifest = manifest(0L, 60000L, "/playback/get?one.mp4");
+        FakeEngine engine = new FakeEngine();
+        FakeExecutor executor = new FakeExecutor();
+        LegacyCatchupPlayerController controller = controller(repository, engine, executor);
+        executor.runAll();
+        long media = engine.lastGeneration;
+
+        controller.seekBySeconds(90L);
+        assertEquals(LegacyCatchupPlayerController.Status.LATEST, controller.getState().getStatus());
+        engine.ready(media);
+        engine.ended(media);
+        engine.error(media, "old latest error");
+        assertEquals(LegacyCatchupPlayerController.Status.LATEST, controller.getState().getStatus());
+
+        controller.release();
+        engine.ready(media);
+        engine.ended(media);
+        engine.error(media, "old release error");
+        assertTrue(engine.released);
+    }
+
+    @Test public void callbacksAfterGapCannotRevivePlayback() {
+        FakeRepository repository = new FakeRepository();
+        repository.ranges = gapped("one");
+        repository.manifest = gapManifest();
+        FakeEngine engine = new FakeEngine();
+        FakeExecutor executor = new FakeExecutor();
+        LegacyCatchupPlayerController controller = controller(repository, engine, executor);
+        executor.runAll();
+        long media = engine.lastGeneration;
+
+        controller.seekBySeconds(90L);
+        assertEquals(LegacyCatchupPlayerController.Status.GAP, controller.getState().getStatus());
+        engine.ready(media);
+        engine.ended(media);
+        engine.error(media, "old gap error");
+        assertEquals(LegacyCatchupPlayerController.Status.GAP, controller.getState().getStatus());
+    }
+
     private static LegacyCatchupPlayerController controller(FakeRepository repository,
                                                              FakeEngine engine,
                                                              FakeExecutor executor) {
@@ -118,6 +196,25 @@ public final class LegacyCatchupPlayerControllerTest {
     private static CatchupManifest manifest(long start, long latest, String url) {
         return new CatchupManifest(start, start, latest,
                 Collections.singletonList(new CatchupManifest.Block(start, (latest - start) / 1000D, url)), null);
+    }
+
+    private static CatchupManifest twoBlockManifest(String url) {
+        return new CatchupManifest(0L, 0L, 120000L, Arrays.asList(
+                new CatchupManifest.Block(0L, 60D, url + "-one.mp4"),
+                new CatchupManifest.Block(60000L, 60D, url + "-two.mp4")), null);
+    }
+
+    private static CatchupRange.Availability gapped(String channel) {
+        CatchupRange first = new CatchupRange(0L, 60000L);
+        CatchupRange second = new CatchupRange(120000L, 180000L);
+        return new CatchupRange.Availability(channel, 0L, 180000L, 0L, 180000L,
+                Arrays.asList(first, second), Collections.singletonList(new CatchupRange(60000L, 120000L)), true);
+    }
+
+    private static CatchupManifest gapManifest() {
+        return new CatchupManifest(0L, 0L, 180000L,
+                Collections.singletonList(new CatchupManifest.Block(0L, 60D, "/playback/get?gap.mp4")),
+                Long.valueOf(120000L));
     }
 
     private static final class FakeRepository implements LegacyCatchupPlayerController.Repository {
@@ -145,17 +242,20 @@ public final class LegacyCatchupPlayerControllerTest {
         Listener listener;
         String lastUrl;
         long lastPosition;
+        long lastGeneration;
         int prepareCount;
         boolean playing;
         boolean released;
-        @Override public void setListener(Listener value) { listener = value; }
-        @Override public void prepare(String url, long positionMs) { lastUrl = url; lastPosition = positionMs; prepareCount++; playing = true; }
+        @Override public void setListener(Listener value) { if (value != null) listener = value; }
+        @Override public void prepare(String url, long positionMs, long generation) { lastUrl = url; lastPosition = positionMs; lastGeneration = generation; prepareCount++; playing = true; }
         @Override public long position() { return lastPosition; }
         @Override public boolean isPlaying() { return playing; }
         @Override public void play() { playing = true; }
         @Override public void pause() { playing = false; }
         @Override public void retry() { playing = true; }
         @Override public void release() { released = true; }
-        void ready() { listener.onReady(); }
+        void ready(long generation) { listener.onReady(generation); }
+        void ended(long generation) { listener.onEnded(generation); }
+        void error(long generation, String message) { listener.onError(generation, message); }
     }
 }

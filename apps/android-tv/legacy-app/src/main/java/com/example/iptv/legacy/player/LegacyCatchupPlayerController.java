@@ -30,8 +30,8 @@ public final class LegacyCatchupPlayerController {
     public interface RequestExecutor { void execute(Runnable value); }
     private interface Dispatcher { void dispatch(Runnable value); }
     public interface Engine {
-        interface Listener { void onReady(); void onEnded(); void onError(String message); }
-        void setListener(Listener value); void prepare(String url, long positionMs); long position();
+        interface Listener { void onReady(long generation); void onEnded(long generation); void onError(long generation, String message); }
+        void setListener(Listener value); void prepare(String url, long positionMs, long generation); long position();
         boolean isPlaying(); void play(); void pause(); void retry(); void release();
     }
     public interface Listener { void onStateChanged(State state); }
@@ -69,6 +69,7 @@ public final class LegacyCatchupPlayerController {
     private int channelIndex;
     private int blockIndex = -1;
     private long requestVersion;
+    private long mediaGeneration;
     private boolean released;
     private State state;
 
@@ -99,12 +100,16 @@ public final class LegacyCatchupPlayerController {
         if (channelIndex < 0) channelIndex = 0;
         state = new State(currentChannel(), null, null, null, null, Status.LOADING, null);
         engine.setListener(new Engine.Listener() {
-            @Override public void onReady() {
-                if (!released && state.status == Status.LOADING) publish(copy(state, Status.PLAYING, null, playbackTime(), null));
+            @Override public void onReady(long generation) {
+                if (currentMedia(generation) && state.status == Status.LOADING) {
+                    publish(copy(state, Status.PLAYING, null, playbackTime(), null));
+                }
             }
-            @Override public void onEnded() { advanceBlock(); }
-            @Override public void onError(String message) {
-                if (!released) publish(copy(state, Status.ERROR,
+            @Override public void onEnded(long generation) {
+                if (currentMedia(generation)) advanceBlock();
+            }
+            @Override public void onError(long generation, String message) {
+                if (currentMedia(generation)) publish(copy(state, Status.ERROR,
                         blank(message) ? "回看播放失败" : message, state.playbackTime, null));
             }
         });
@@ -154,12 +159,14 @@ public final class LegacyCatchupPlayerController {
         if (released) return;
         released = true;
         requestVersion++;
+        invalidateMedia();
         engine.setListener(null);
         engine.release();
     }
 
     private void loadChannel(final Long preferred) {
         final long version = nextVersion();
+        invalidateMedia();
         engine.pause();
         publish(new State(currentChannel(), null, null, preferred, null, Status.LOADING, null));
         final String channelId = currentChannel().getId();
@@ -189,6 +196,7 @@ public final class LegacyCatchupPlayerController {
     }
 
     private void loadManifest(final long version, final CatchupRange.Availability availability, final long target) {
+        invalidateMedia();
         engine.pause();
         publish(new State(currentChannel(), availability, null, Long.valueOf(target), null, Status.LOADING, null));
         final String channelId = currentChannel().getId();
@@ -212,7 +220,7 @@ public final class LegacyCatchupPlayerController {
         blockIndex = next;
         CatchupManifest.Block block = manifest.getBlocks().get(blockIndex);
         publish(new State(currentChannel(), availability, manifest, Long.valueOf(target), null, Status.LOADING, null));
-        engine.prepare(block.getUrl(), Math.max(0L, target - block.getStart()));
+        prepareMedia(block, Math.max(0L, target - block.getStart()));
     }
 
     private void advanceBlock() {
@@ -223,16 +231,22 @@ public final class LegacyCatchupPlayerController {
             blockIndex++;
             CatchupManifest.Block block = result.getBlock();
             publish(copy(state, Status.LOADING, null, Long.valueOf(block.getStart()), null));
-            engine.prepare(block.getUrl(), 0L);
+            prepareMedia(block, 0L);
         } else if (result.getKind() == LegacyCatchupTimeline.BlockTransition.Kind.GAP) {
             enterGap(Long.valueOf(state.manifest.getBlocks().get(blockIndex).getEnd()), result.getNextAvailableStart());
         } else enterLatest(result.getTime());
     }
 
-    private void enterGap(Long time, Long next) { requestVersion++; engine.pause(); publish(copy(state, Status.GAP, null, time, next)); }
-    private void enterLatest(long time) { requestVersion++; engine.pause(); publish(copy(state, Status.LATEST, null, Long.valueOf(time), null)); }
+    private void enterGap(Long time, Long next) { requestVersion++; invalidateMedia(); engine.pause(); publish(copy(state, Status.GAP, null, time, next)); }
+    private void enterLatest(long time) { requestVersion++; invalidateMedia(); engine.pause(); publish(copy(state, Status.LATEST, null, Long.valueOf(time), null)); }
     private long nextVersion() { return ++requestVersion; }
     private boolean current(long version) { return !released && version == requestVersion; }
+    private boolean currentMedia(long generation) { return !released && generation == mediaGeneration; }
+    private void invalidateMedia() { mediaGeneration++; }
+    private void prepareMedia(CatchupManifest.Block block, long positionMs) {
+        long generation = ++mediaGeneration;
+        engine.prepare(block.getUrl(), positionMs, generation);
+    }
     private Long playbackTime() {
         if (state.manifest == null || blockIndex < 0) return state.playbackTime;
         return Long.valueOf(state.manifest.getBlocks().get(blockIndex).getStart() + Math.max(0L, engine.position()));
@@ -262,20 +276,24 @@ public final class LegacyCatchupPlayerController {
     private static final class ExoEngine implements Engine {
         final ExoPlayer player;
         private Listener listener;
+        private long preparedGeneration;
         ExoEngine(Context context) {
             player = new ExoPlayer.Builder(context).setLoadControl(new DefaultLoadControl.Builder()
                     .setBufferDurationsMs(5000, 30000, 1000, 2000).build()).build();
             player.addListener(new Player.Listener() {
                 @Override public void onPlaybackStateChanged(int state) {
                     if (listener == null) return;
-                    if (state == Player.STATE_READY) listener.onReady();
-                    else if (state == Player.STATE_ENDED) listener.onEnded();
+                    if (state == Player.STATE_READY) listener.onReady(preparedGeneration);
+                    else if (state == Player.STATE_ENDED) listener.onEnded(preparedGeneration);
                 }
-                @Override public void onPlayerError(PlaybackException error) { if (listener != null) listener.onError(error.getMessage()); }
+                @Override public void onPlayerError(PlaybackException error) {
+                    if (listener != null) listener.onError(preparedGeneration, error.getMessage());
+                }
             });
         }
         @Override public void setListener(Listener value) { listener = value; }
-        @Override public void prepare(String url, long positionMs) {
+        @Override public void prepare(String url, long positionMs, long generation) {
+            preparedGeneration = generation;
             ProgressiveMediaSource source = new ProgressiveMediaSource.Factory(new DefaultHttpDataSource.Factory()
                     .setAllowCrossProtocolRedirects(true)).createMediaSource(MediaItem.fromUri(url));
             player.setMediaSource(source, positionMs); player.prepare(); player.setPlayWhenReady(true);

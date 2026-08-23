@@ -19,6 +19,7 @@ import com.example.iptv.legacy.model.Channel;
 import com.example.iptv.legacy.model.PublishedConfig;
 import com.example.iptv.legacy.player.ChannelNavigator;
 import com.example.iptv.legacy.player.LegacyPlayerController;
+import com.example.iptv.legacy.player.LivePlayerOwnership;
 import com.example.iptv.legacy.player.NumericChannelEntry;
 import com.example.iptv.legacy.player.PlaybackDiagnostic;
 import com.example.iptv.legacy.player.PlaybackMetrics;
@@ -36,6 +37,7 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
     private final List<Channel> channels = new ArrayList<Channel>();
     private LegacyIptvApplication application;
     private LegacyPlayerController controller;
+    private final LivePlayerOwnership liveOwnership = new LivePlayerOwnership();
     private PlayerView playerView;
     private TextView channelOsd;
     private TextView playbackStatus;
@@ -100,8 +102,12 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
     @Override
     protected void onStart() {
         super.onStart();
-        if (!channels.isEmpty()) {
-            controller = new LegacyPlayerController(this, this);
+        if (!channels.isEmpty() && controller == null) {
+            final LegacyPlayerController fresh = new LegacyPlayerController(this, this);
+            controller = fresh;
+            liveOwnership.attach(new LivePlayerOwnership.Controller() {
+                @Override public void release() { fresh.release(); }
+            });
             playerView.setPlayer(controller.getPlayer());
             switchTo(currentIndex);
         }
@@ -110,11 +116,7 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
     @Override
     protected void onStop() {
         handler.removeCallbacksAndMessages(null);
-        if (controller != null) {
-            playerView.setPlayer(null);
-            controller.release();
-            controller = null;
-        }
+        releaseLiveController(false);
         application.getRepository().setCurrentChannelId(null);
         super.onStop();
     }
@@ -220,8 +222,17 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
 
     private void openCatchup() {
         if (currentIndex < 0 || currentIndex >= channels.size()) return;
+        handler.removeCallbacksAndMessages(null);
+        releaseLiveController(true);
         startActivity(new Intent(this, CatchupActivity.class)
                 .putExtra(CatchupActivity.EXTRA_CHANNEL_ID, channels.get(currentIndex).getId()));
+    }
+
+    private void releaseLiveController(boolean navigation) {
+        playerView.setPlayer(null);
+        if (navigation) liveOwnership.releaseForNavigation(); else liveOwnership.releaseForStop();
+        controller = null;
+        application.getRepository().setCurrentChannelId(null);
     }
 
     private void toggleChannelPanel() {
