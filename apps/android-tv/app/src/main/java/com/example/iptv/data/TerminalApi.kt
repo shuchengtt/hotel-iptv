@@ -2,6 +2,7 @@ package com.example.iptv.data
 
 import java.io.IOException
 import java.net.URI
+import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -12,6 +13,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 object ServerAddress {
     fun normalize(input: String): String {
@@ -54,7 +56,7 @@ class HttpTerminalApi(
         .readTimeout(12, TimeUnit.SECONDS)
         .build(),
     private val json: Json = Json { ignoreUnknownKeys = true },
-) : TerminalApi, ConfigGateway, WeatherGateway {
+) : TerminalApi, ConfigGateway, WeatherGateway, CatchupGateway {
     override suspend fun register(
         serverUrl: String,
         installationId: String,
@@ -142,6 +144,36 @@ class HttpTerminalApi(
         }
     }
 
+    override suspend fun fetchCatchupRanges(
+        serverUrl: String,
+        credentials: TerminalCredentials,
+        channelId: String,
+    ): CatchupRanges = withContext(Dispatchers.IO) {
+        execute(authorizedRequest(serverUrl, credentials, catchupUrl(serverUrl, channelId, "ranges")).get().build()).use {
+            response ->
+            parseCatchupResponse(response) { payload ->
+                json.decodeFromString<CatchupRangesPayload>(payload).toDomain()
+            }
+        }
+    }
+
+    override suspend fun fetchCatchupManifest(
+        serverUrl: String,
+        credentials: TerminalCredentials,
+        channelId: String,
+        start: Instant,
+    ): CatchupManifest = withContext(Dispatchers.IO) {
+        execute(
+            authorizedRequest(serverUrl, credentials, catchupUrl(serverUrl, channelId, "manifest", start))
+                .get()
+                .build(),
+        ).use { response ->
+            parseCatchupResponse(response) { payload ->
+                json.decodeFromString<CatchupManifestPayload>(payload).toDomain()
+            }
+        }
+    }
+
     private fun authorizedRequest(
         serverUrl: String,
         credentials: TerminalCredentials,
@@ -150,6 +182,43 @@ class HttpTerminalApi(
         .url("${ServerAddress.normalize(serverUrl)}$path")
         .header("Authorization", "Bearer ${credentials.token}")
         .header("X-Device-Id", credentials.deviceId)
+
+    private fun authorizedRequest(
+        serverUrl: String,
+        credentials: TerminalCredentials,
+        url: okhttp3.HttpUrl,
+    ): Request.Builder = Request.Builder()
+        .url(url)
+        .header("Authorization", "Bearer ${credentials.token}")
+        .header("X-Device-Id", credentials.deviceId)
+
+    private fun catchupUrl(
+        serverUrl: String,
+        channelId: String,
+        endpoint: String,
+        start: Instant? = null,
+    ): okhttp3.HttpUrl = ServerAddress.normalize(serverUrl).toHttpUrl().newBuilder()
+        .addPathSegments("api/v1/terminal/channels")
+        .addPathSegment(channelId)
+        .addPathSegments("catchup/$endpoint")
+        .apply { start?.let { addQueryParameter("start", it.toString()) } }
+        .build()
+
+    private fun <T> parseCatchupResponse(
+        response: okhttp3.Response,
+        decode: (String) -> T,
+    ): T {
+        val payload = response.body?.string().orEmpty()
+        if (!response.isSuccessful) {
+            val code = runCatching { json.decodeFromString<CatchupErrorPayload>(payload).detail?.code }
+                .getOrNull()
+            if (!code.isNullOrBlank()) throw CatchupApiException(CatchupError.fromBackend(code))
+            if (response.code >= 500) throw RetryableConnectionException("回看服务暂时不可用")
+            throw CatchupApiException(CatchupError.fromBackend("HTTP_${response.code}"))
+        }
+        return runCatching { decode(payload) }
+            .getOrElse { error -> throw MalformedCatchupResponseException("服务器返回的回看信息无效", error) }
+    }
 
     private fun execute(request: Request): okhttp3.Response = try {
         client.newCall(request).execute()
