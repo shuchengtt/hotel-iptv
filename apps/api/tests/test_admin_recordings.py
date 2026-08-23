@@ -365,6 +365,66 @@ async def test_cleanup_requires_csrf_and_uses_only_current_published_channel_ids
 
 
 @pytest.mark.asyncio
+async def test_cutoff_only_cleanup_maps_all_current_published_paths_and_excludes_stale_paths(
+    admin_recording_api: tuple[AsyncClient, UUID, UUID],
+    recording_manager: FakeRecordingManager,
+    db_session: AsyncSession,
+) -> None:
+    client, _, _ = admin_recording_api
+    csrf = await login(client)
+    cutoff = "2026-08-24T08:30:00Z"
+    recording_manager.channels_payload["channels"].extend(
+        [
+            {"path": "live/disabled", "last_write": "2026-08-24T08:45:00Z"},
+            {"path": "stale/removed", "last_write": "2026-08-24T08:45:00Z"},
+        ]
+    )
+
+    response = await client.post(
+        "/api/v1/admin/recordings/cleanup",
+        headers={"X-CSRF-Token": csrf},
+        json={"cutoff": cutoff},
+    )
+
+    assert response.status_code == 200
+    assert recording_manager.cleanup_calls == [
+        {
+            "channel_paths": ["live/news", "live/sport"],
+            "cutoff": datetime(2026, 8, 24, 8, 30, tzinfo=UTC),
+        }
+    ]
+    audit = await db_session.scalar(
+        select(AuditLog)
+        .where(AuditLog.action == "recording.cleanup")
+        .order_by(AuditLog.created_at.desc())
+    )
+    assert audit is not None
+    assert audit.details["channel_ids"] == []
+    assert audit.details["cutoff"] == cutoff
+
+
+@pytest.mark.asyncio
+async def test_cutoff_only_cleanup_rejects_when_no_current_published_channels(
+    admin_recording_api: tuple[AsyncClient, UUID, UUID],
+    recording_manager: FakeRecordingManager,
+    db_session: AsyncSession,
+) -> None:
+    client, _, _ = admin_recording_api
+    csrf = await login(client)
+    await db_session.execute(delete(CurrentPublishedVersion))
+    await db_session.commit()
+
+    response = await client.post(
+        "/api/v1/admin/recordings/cleanup",
+        headers={"X-CSRF-Token": csrf},
+        json={"cutoff": "2026-08-24T08:30:00Z"},
+    )
+
+    assert response.status_code == 422
+    assert recording_manager.cleanup_calls == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload",
     [

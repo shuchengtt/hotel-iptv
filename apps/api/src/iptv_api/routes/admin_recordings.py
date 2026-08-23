@@ -352,11 +352,20 @@ async def cleanup(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="频道不在当前已发布配置中",
         )
-    selected_paths = [paths_by_id[channel_id] for channel_id in selected_ids]
+    selected_paths = (
+        [paths_by_id[channel_id] for channel_id in selected_ids]
+        if selected_ids
+        else [item.path for item in published]
+    )
+    if not selected_paths:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="当前没有可清理的已发布频道",
+        )
     try:
         result = await asyncio.to_thread(
             RecordingManagerClient().cleanup,
-            channel_paths=selected_paths if selected_paths else None,
+            channel_paths=selected_paths,
             cutoff=payload.cutoff,
         )
     except RecorderError:
