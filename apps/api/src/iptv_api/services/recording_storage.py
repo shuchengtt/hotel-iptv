@@ -21,6 +21,16 @@ class DiskUsage(Protocol):
     free: int
 
 
+class RemovalPrimitive(Protocol):
+    def unlink(
+        self,
+        *,
+        root: Path,
+        channel_parts: tuple[str, ...],
+        filename: str,
+    ) -> None: ...
+
+
 class RecordingStorageError(ValueError):
     pass
 
@@ -72,6 +82,66 @@ def validate_channel_path(channel: str) -> tuple[str, ...]:
     return parts
 
 
+class DescriptorAnchoredRemoval:
+    """POSIX-only removal rooted at descriptors opened without symlink following."""
+
+    def __init__(
+        self,
+        *,
+        open_directory: Callable[..., int] = os.open,
+        unlink: Callable[..., None] = os.unlink,
+        close: Callable[[int], None] = os.close,
+        directory_flags: int | None = None,
+    ) -> None:
+        if directory_flags is None:
+            directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        self._open_directory = open_directory
+        self._unlink = unlink
+        self._close = close
+        self._directory_flags = directory_flags
+
+    def unlink(
+        self,
+        *,
+        root: Path,
+        channel_parts: tuple[str, ...],
+        filename: str,
+    ) -> None:
+        descriptors: list[int] = []
+        try:
+            descriptor = self._open_directory(
+                str(root), self._directory_flags, dir_fd=None
+            )
+            descriptors.append(descriptor)
+            for component in channel_parts:
+                descriptor = self._open_directory(
+                    component,
+                    self._directory_flags,
+                    dir_fd=descriptor,
+                )
+                descriptors.append(descriptor)
+            self._unlink(filename, dir_fd=descriptors[-1])
+        finally:
+            for descriptor in reversed(descriptors):
+                try:
+                    self._close(descriptor)
+                except OSError:
+                    pass
+
+
+class WindowsPathRemoval:
+    """Windows test fallback; production containers always use descriptor removal."""
+
+    def unlink(
+        self,
+        *,
+        root: Path,
+        channel_parts: tuple[str, ...],
+        filename: str,
+    ) -> None:
+        root.joinpath(*channel_parts, filename).unlink()
+
+
 class RecordingStorage:
     def __init__(
         self,
@@ -79,10 +149,14 @@ class RecordingStorage:
         *,
         disk_usage: Callable[[Path], DiskUsage] = shutil.disk_usage,
         writable: Callable[[Path], bool] | None = None,
+        removal: RemovalPrimitive | None = None,
     ) -> None:
         self.root = Path(root).resolve(strict=False)
         self._disk_usage = disk_usage
         self._writable = writable or (lambda path: os.access(path, os.W_OK))
+        self._removal = removal or (
+            DescriptorAnchoredRemoval() if os.name == "posix" else WindowsPathRemoval()
+        )
 
     def channel_directory(self, channel: str) -> Path:
         directory = self.root.joinpath(*validate_channel_path(channel)).resolve(strict=False)
@@ -176,15 +250,21 @@ class RecordingStorage:
             if segments
         }
         all_segments = sorted(
-            (segment for segments in grouped.values() for segment in segments),
-            key=lambda item: (item.start, item.path),
+            (
+                (channel, segment)
+                for channel, segments in grouped.items()
+                for segment in segments
+            ),
+            key=lambda item: (item[1].start, item[1].path),
         )
         skipped_active_paths = [
-            segment.path for segment in all_segments if segment.path in active_paths
+            segment.path
+            for _, segment in all_segments
+            if segment.path in active_paths
         ]
         deleted_paths: list[str] = []
         reclaimed_bytes = 0
-        for segment in all_segments:
+        for channel, segment in all_segments:
             if segment.path in active_paths:
                 continue
             if cutoff is not None and segment.start >= cutoff:
@@ -195,8 +275,11 @@ class RecordingStorage:
             ):
                 break
             try:
-                self._require_below_root(segment.location.resolve(strict=False))
-                segment.location.unlink()
+                self._removal.unlink(
+                    root=self.root,
+                    channel_parts=validate_channel_path(channel),
+                    filename=segment.path.rsplit("/", maxsplit=1)[-1],
+                )
             except (FileNotFoundError, OSError, RecordingStorageError):
                 continue
             deleted_paths.append(segment.path)

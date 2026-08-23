@@ -59,6 +59,13 @@ class CleanupRequest(BaseModel):
             raise ValueError(str(exc)) from exc
         return value
 
+    @field_validator("cutoff", mode="before")
+    @classmethod
+    def require_rfc3339_cutoff(cls, value: object) -> object:
+        if value is not None and not isinstance(value, str):
+            raise ValueError("截止时间必须是 RFC 3339 字符串")
+        return value
+
     @field_validator("cutoff")
     @classmethod
     def validate_cutoff(cls, value: datetime | None) -> datetime | None:

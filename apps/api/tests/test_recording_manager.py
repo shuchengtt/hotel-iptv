@@ -2,6 +2,7 @@ from collections import namedtuple
 from datetime import UTC, datetime
 
 from fastapi.testclient import TestClient
+import pytest
 
 
 DiskUsage = namedtuple("DiskUsage", "total used free")
@@ -96,3 +97,18 @@ def test_manager_cleanup_returns_normalized_deleted_and_active_paths(tmp_path, m
         "skipped_active_paths": ["news/" + active.name],
         "reclaimed_bytes": 3,
     }
+
+
+@pytest.mark.parametrize("cutoff", [0, 1.5, True, False])
+def test_manager_cleanup_rejects_non_rfc3339_cutoff_json_values(tmp_path, monkeypatch, cutoff) -> None:
+    import iptv_api.recording_manager as manager
+    from iptv_api.services.recording_storage import RecordingStorage
+
+    monkeypatch.setattr(manager, "storage", RecordingStorage(tmp_path))
+
+    response = TestClient(manager.app).post(
+        "/internal/v1/cleanup",
+        json={"cutoff": cutoff},
+    )
+
+    assert response.status_code == 422

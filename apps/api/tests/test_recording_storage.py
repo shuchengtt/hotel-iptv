@@ -149,3 +149,66 @@ def test_channel_last_writes_are_normalized_to_utc_and_never_return_absolute_pat
 
     assert [item.path for item in channels] == ["news/world"]
     assert channels[0].last_write.tzinfo is UTC
+
+
+def test_descriptor_removal_uses_no_follow_components_and_parent_relative_unlink(
+    tmp_path,
+) -> None:
+    from iptv_api.services.recording_storage import DescriptorAnchoredRemoval
+
+    calls: list[tuple[object, ...]] = []
+    descriptors = iter([10, 11, 12])
+
+    def open_directory(name, flags, *, dir_fd=None):
+        calls.append(("open", name, flags, dir_fd))
+        return next(descriptors)
+
+    def unlink(filename, *, dir_fd):
+        calls.append(("unlink", filename, dir_fd))
+
+    def close(descriptor):
+        calls.append(("close", descriptor))
+
+    removal = DescriptorAnchoredRemoval(
+        open_directory=open_directory,
+        unlink=unlink,
+        close=close,
+        directory_flags=0xBEEF,
+    )
+
+    removal.unlink(
+        root=tmp_path,
+        channel_parts=("news", "world"),
+        filename="2026-08-24_08-00-00-000000.mp4",
+    )
+
+    assert calls == [
+        ("open", str(tmp_path), 0xBEEF, None),
+        ("open", "news", 0xBEEF, 10),
+        ("open", "world", 0xBEEF, 11),
+        ("unlink", "2026-08-24_08-00-00-000000.mp4", 12),
+        ("close", 12),
+        ("close", 11),
+        ("close", 10),
+    ]
+
+
+def test_cleanup_delegates_deletion_to_the_anchored_removal_primitive(tmp_path) -> None:
+    from iptv_api.services.recording_storage import RecordingStorage
+
+    class AnchoredRemoval:
+        def __init__(self) -> None:
+            self.calls: list[tuple[object, ...]] = []
+
+        def unlink(self, *, root, channel_parts, filename) -> None:
+            self.calls.append((root, channel_parts, filename))
+
+    old = write_segment(tmp_path, "news", datetime(2026, 8, 24, 8), 3)
+    active = write_segment(tmp_path, "news", datetime(2026, 8, 24, 9), 4)
+    removal = AnchoredRemoval()
+
+    result = RecordingStorage(tmp_path, removal=removal).cleanup(channels=["news"])
+
+    assert result.deleted_paths == ["news/" + old.name]
+    assert result.skipped_active_paths == ["news/" + active.name]
+    assert removal.calls == [(tmp_path.resolve(), ("news",), old.name)]
