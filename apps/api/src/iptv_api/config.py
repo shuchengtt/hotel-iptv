@@ -14,6 +14,11 @@ class Settings(BaseSettings):
     public_rtsp_port: int = 8554
     public_hls_port: int = 8888
     mediamtx_api_url: str = "http://mediamtx:9997"
+    recorder_mediamtx_api_url: str = "http://recorder-mediamtx:9997/v3"
+    recorder_playback_url: str = "http://recorder-mediamtx:9996"
+    recording_manager_url: str = "http://recording-manager:8010"
+    recording_retention_hours: int = 12
+    playback_public_base_path: str = "/playback"
     assets_dir: Path = Path("/data/assets")
     vod_dir: Path = Path("/data/vod")
     recordings_dir: Path = Path("/recordings")

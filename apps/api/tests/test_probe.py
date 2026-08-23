@@ -15,9 +15,11 @@ from iptv_api.models import Admin, DraftChannel
 from iptv_api.routes.admin_content import get_source_probe
 from iptv_api.security import encrypt_source_secret
 from iptv_api.services.mediamtx import (
+    HttpResponse,
     MediaMtxClient,
     MediaMtxConnectionError,
     MediaMtxSchemaError,
+    UrlLibTransport,
 )
 from iptv_api.services.probe import (
     ProbeParseError,
@@ -336,6 +338,8 @@ def test_probe_rejects_non_object_json_root() -> None:
 
 
 def test_subprocess_runner_terminates_process_group_on_timeout(monkeypatch) -> None:
+    terminated: list[tuple[int, signal.Signals]] = []
+
     class FakeProcess:
         pid = 1234
         returncode = None
@@ -347,9 +351,14 @@ def test_subprocess_runner_terminates_process_group_on_timeout(monkeypatch) -> N
             self.returncode = -signal.SIGTERM
             return self.returncode
 
-    terminated: list[tuple[int, signal.Signals]] = []
+        def terminate(self) -> None:
+            terminated.append((self.pid, signal.SIGTERM))
+
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: FakeProcess())
-    monkeypatch.setattr(os, "killpg", lambda pid, sig: terminated.append((pid, sig)))
+    if os.name == "posix":
+        monkeypatch.setattr(
+            os, "killpg", lambda pid, sig: terminated.append((pid, sig))
+        )
 
     with pytest.raises(ProbeTimeout):
         SubprocessRunner().run(["ffprobe", "https://fixture/live.m3u8"], 15)
@@ -455,6 +464,40 @@ def test_mediamtx_wraps_transport_failure() -> None:
 
     with pytest.raises(MediaMtxConnectionError):
         MediaMtxClient(transport=FailingTransport()).list_paths()
+
+
+def test_urllib_transport_sends_json_with_the_requested_method(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b'{"status":"ok"}'
+
+    def fake_urlopen(request, timeout):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        return Response()
+
+    monkeypatch.setattr("iptv_api.services.mediamtx.urlopen", fake_urlopen)
+
+    response = UrlLibTransport().request(
+        "POST", "http://recorder-mediamtx:9997/v3/config/paths/add/live%2Fcctv1", b'{"record":true}'
+    )
+
+    request = captured["request"]
+    assert request.get_method() == "POST"
+    assert request.data == b'{"record":true}'
+    assert request.get_header("Content-type") == "application/json"
+    assert captured["timeout"] == 5
+    assert response == HttpResponse(200, b'{"status":"ok"}')
 
 
 @pytest.fixture

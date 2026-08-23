@@ -38,9 +38,23 @@ class HttpTransport(Protocol):
     def get(self, url: str) -> HttpResponse: ...
 
 
+class HttpRequestTransport(Protocol):
+    def request(
+        self, method: str, url: str, body: bytes | None = None
+    ) -> HttpResponse: ...
+
+
 class UrlLibTransport:
     def get(self, url: str) -> HttpResponse:
-        request = Request(url, method="GET")
+        return self.request("GET", url)
+
+    def request(
+        self, method: str, url: str, body: bytes | None = None
+    ) -> HttpResponse:
+        if method not in {"GET", "POST", "DELETE"}:
+            raise MediaMtxResponseError()
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        request = Request(url, data=body, headers=headers, method=method)
         try:
             with urlopen(request, timeout=5) as response:
                 return HttpResponse(response.status, response.read())
