@@ -89,17 +89,32 @@ class CatchupLoadTestTests(unittest.TestCase):
         environment = {
             "IPTV_LOAD_DEVICE_ID": "123e4567-e89b-12d3-a456-426614174000",
             "IPTV_LOAD_TERMINAL_TOKEN": "A" * 43,
+            "IPTV_API_BASE_URL": "http://127.0.0.1:8080",
         }
         with patch.dict(os.environ, environment, clear=True), patch.object(
             sys,
             "argv",
-            ["catchup_load_test.py", "--api-base-url", "http://127.0.0.1:8080", "--channel-id", "123e4567-e89b-12d3-a456-426614174001"],
+            ["catchup_load_test.py", "--channel-id", "123e4567-e89b-12d3-a456-426614174001"],
         ):
             args = catchup_load_test.parse_args()
+        self.assertEqual(args.api_base_url, environment["IPTV_API_BASE_URL"])
         self.assertEqual(args.device_id, environment["IPTV_LOAD_DEVICE_ID"])
         self.assertEqual(args.terminal_token, environment["IPTV_LOAD_TERMINAL_TOKEN"])
         with self.assertRaises(ValueError):
             catchup_load_test.validate_uuid("123e4567-e89b-12d3-a456-426614174001;whoami")
+
+    def test_rejects_non_origin_api_bases(self) -> None:
+        for value in (
+            "http://127.0.0.1:8080/api",
+            "http://127.0.0.1:8080/?query=1",
+            "http://127.0.0.1:8080/#fragment",
+            "http://user@127.0.0.1:8080",
+            'http://127.0.0.1:8080" --output C:/pwned',
+            "http://127.0.0.1:8080\ncontrol",
+            "ftp://127.0.0.1:8080",
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                catchup_load_test.validate_local_api_base(value)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ function Test-StrictUuid {
 function Test-LocalApiBaseUri {
     param([string]$ApiBaseUrl)
     try { $uri = [uri]$ApiBaseUrl } catch { return $false }
-    if ($uri.Scheme -notin @("http", "https") -or [string]::IsNullOrWhiteSpace($uri.Host) -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) { return $false }
+    if ($ApiBaseUrl -match '[\x00-\x1F]' -or $ApiBaseUrl.Contains('"') -or $ApiBaseUrl.Contains("'") -or $uri.Scheme -notin @("http", "https") -or [string]::IsNullOrWhiteSpace($uri.Host) -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -notin @("", "/")) { return $false }
     if ($uri.Host -ieq "localhost") { return $true }
     $address = $null
     if (-not [System.Net.IPAddress]::TryParse($uri.Host, [ref]$address)) { return $false }
@@ -87,9 +87,10 @@ function New-CatchupClientStartInfo {
     if (-not (Test-StrictUuid -Value $DeviceId) -or -not (Test-StrictUuid -Value $ChannelId) -or -not (Test-LocalApiBaseUri -ApiBaseUrl $ApiBaseUrl)) { throw "DeviceId and ChannelId must be UUIDs and ApiBaseUrl must be local." }
     $info = [System.Diagnostics.ProcessStartInfo]::new("python.exe")
     $info.UseShellExecute = $false
-    $info.Arguments = ('"{0}" --api-base-url "{1}" --channel-id {2} --sessions {3} --duration-seconds {4} --output "{5}"' -f $PythonScript.Replace('"', '""'), $ApiBaseUrl.Replace('"', '""'), $ChannelId, $Sessions, $DurationSeconds, $OutputPath.Replace('"', '""'))
+    $info.Arguments = ('"{0}" --channel-id {1} --sessions {2} --duration-seconds {3} --output "{4}"' -f $PythonScript.Replace('"', '""'), $ChannelId, $Sessions, $DurationSeconds, $OutputPath.Replace('"', '""'))
     $info.Environment["IPTV_LOAD_DEVICE_ID"] = $DeviceId
     $info.Environment["IPTV_LOAD_TERMINAL_TOKEN"] = $TerminalToken
+    $info.Environment["IPTV_API_BASE_URL"] = $ApiBaseUrl
     return $info
 }
 

@@ -17,6 +17,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "recording-watch.ps1")
 
 function Get-ObjectValue {
     param($Object, [string]$Name)
@@ -29,7 +30,7 @@ function Get-ObjectValue {
 function Test-LocalApiBaseUri {
     param([Parameter(Mandatory)] [string]$ApiBaseUrl)
     try { $uri = [uri]$ApiBaseUrl } catch { return $false }
-    if ($uri.Scheme -notin @("http", "https") -or [string]::IsNullOrWhiteSpace($uri.Host)) { return $false }
+    if ($ApiBaseUrl -match '[\x00-\x1F]' -or $ApiBaseUrl.Contains('"') -or $ApiBaseUrl.Contains("'") -or $uri.Scheme -notin @("http", "https") -or [string]::IsNullOrWhiteSpace($uri.Host) -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -notin @("", "/")) { return $false }
     if ($uri.Host -ieq "localhost") { return $true }
     $address = $null
     if (-not [System.Net.IPAddress]::TryParse($uri.Host, [ref]$address)) { return $false }
@@ -40,6 +41,56 @@ function Test-LocalApiBaseUri {
         ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
         ($bytes[0] -eq 192 -and $bytes[1] -eq 168)
     )
+}
+
+function Test-OwnedRecordingWatcherRunning {
+    param(
+        [Parameter(Mandatory)] [string]$WorkspaceRoot,
+        [string]$MetadataPath,
+        [scriptblock]$ProcessLookupAction,
+        [scriptblock]$ProcessListAction
+    )
+    $workspace = Get-CanonicalLiteralPath -Path $WorkspaceRoot
+    if ($null -eq $workspace) { throw "Recording watcher workspace could not be resolved." }
+    $watcherScript = Get-CanonicalLiteralPath -Path (Join-Path $workspace "scripts\recording-watch.ps1")
+    if ($null -eq $watcherScript) { throw "Recording watcher script could not be resolved." }
+    if ([string]::IsNullOrWhiteSpace($MetadataPath)) { $MetadataPath = Join-Path $workspace ".runtime\recording-watch.pid.json" }
+    if ($null -eq $ProcessLookupAction) { $ProcessLookupAction = { param($id) Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue } }
+    if ($null -eq $ProcessListAction) { $ProcessListAction = { Get-CimInstance Win32_Process } }
+    if (Test-Path -LiteralPath $MetadataPath -PathType Leaf) {
+        try { $metadata = Get-Content -LiteralPath $MetadataPath -Raw | ConvertFrom-Json } catch { $metadata = $null }
+        if ($null -ne $metadata -and $null -ne $metadata.CreationTime -and (Test-RecordingWatchProcessOwnership -ProcessId ([int]$metadata.ProcessId) -WorkspaceRoot $workspace -ScriptPath $watcherScript -ExpectedCreationTime $metadata.CreationTime -ProcessLookupAction $ProcessLookupAction)) { return $true }
+    }
+    return $null -ne (@(& $ProcessListAction) | Where-Object { Test-RecordingWatchProcessDetails -Process $_ -WorkspaceRoot $workspace -ScriptPath $watcherScript } | Select-Object -First 1)
+}
+
+function Invoke-FullRecordingLifecycle {
+    param(
+        [Parameter(Mandatory)] [string]$WorkspaceRoot,
+        [Parameter(Mandatory)] [scriptblock]$WatcherRunningAction,
+        [Parameter(Mandatory)] [scriptblock]$AssertBaselineAction,
+        [Parameter(Mandatory)] [scriptblock]$StartProfileAction,
+        [Parameter(Mandatory)] [scriptblock]$WaitProfileAction,
+        [Parameter(Mandatory)] [scriptblock]$RecordingChecksAction,
+        [Parameter(Mandatory)] [scriptblock]$StopProfileAction,
+        [scriptblock]$MutexFactoryAction
+    )
+    return Invoke-WithRecordingWatchStartupMutex -WorkspaceRoot $WorkspaceRoot -MutexFactoryAction $MutexFactoryAction -Action {
+        if (& $WatcherRunningAction) { throw "Recording watcher is running; Full verification will not race it." }
+        & $AssertBaselineAction
+        if (& $WatcherRunningAction) { throw "Recording watcher started during baseline; Full verification will not start the profile." }
+        $profileCleanupOwned = $false
+        try {
+            $profileCleanupOwned = $true
+            & $StartProfileAction
+            & $WaitProfileAction
+            & $RecordingChecksAction
+        } finally {
+            if ($profileCleanupOwned) {
+                try { & $StopProfileAction } catch { throw "Full verification cleanup failed for verifier-owned recording services: $($_.Exception.Message)" }
+            }
+        }
+    }
 }
 
 function Test-StrictUuid {
@@ -246,10 +297,7 @@ if (-not (Test-LocalApiBaseUri -ApiBaseUrl $ApiBaseUrl)) {
     throw "ApiBaseUrl must be localhost, loopback, or a private LAN address."
 }
 
-. (Join-Path $PSScriptRoot "recording-watch.ps1")
 $configuredPath = if ($RecordingPath) { $RecordingPath } else { Get-ConfiguredRecordingPath -WorkspaceRoot $root }
-$runRecording = $Phase -in @("Recording", "Full")
-$runBaseline = $Phase -in @("Baseline", "Full")
 
 if ($DryRun) {
     $result = [ordered]@{
@@ -280,14 +328,13 @@ if ($Phase -eq "Full") {
 }
 
 Push-Location $root
-$recordingProfileOwned = $false
 try {
     docker info *> $null
     if ($LASTEXITCODE -ne 0) { throw "Docker Desktop is not available." }
     $headers = @{ Authorization = "Bearer $TerminalToken"; "X-Device-Id" = $DeviceId }
     $api = $ApiBaseUrl.TrimEnd('/')
 
-    if ($runBaseline) {
+    $assertBaseline = {
         $liveRows = Get-ComposeRows
         foreach ($service in @("postgres", "mediamtx", "api", "nginx")) { Assert-ServiceState -Rows $liveRows -Service $service -RequireHealth $true }
         $recordingRows = @(Get-ComposeRows -Recording | Where-Object { $_.Service -in @("recorder-mediamtx", "recording-manager") })
@@ -297,16 +344,7 @@ try {
         Write-Host "baseline main services and readiness: passed"
     }
 
-    if ($runRecording) {
-        if ([string]::IsNullOrWhiteSpace($configuredPath)) { throw "IPTV_RECORDINGS_PATH is required for recording verification." }
-        $disk = if ($null -ne $validatedDisk) { $validatedDisk } else { Resolve-RecordingDirectory -Path $configuredPath }
-        $env:IPTV_RECORDINGS_PATH = $disk.Path
-        if ($Phase -eq "Full") {
-            Start-OwnedRecordingProfile -RecordingPath $disk.Path
-            $recordingProfileOwned = $true
-        }
-        Wait-ForRecordingProfileReady -TimeoutSeconds 60
-
+    $runRecordingChecks = {
         $configuration = Invoke-LocalApiJson -Url "$api/api/v1/terminal/config" -Headers $headers
         $publishedPaths = @($configuration.channels | Where-Object { $_.enabled -ne $false } | ForEach-Object { ([string]$_.media_path).TrimStart('/') } | Where-Object { $_ })
         if ($publishedPaths.Count -eq 0) { throw "Terminal configuration contains no enabled published channels." }
@@ -362,8 +400,25 @@ try {
             throw "DisableChannelScript and EnableChannelScript are required to complete the channel disable/retention check."
         }
     }
+
+    if ($Phase -eq "Full") {
+        Invoke-FullRecordingLifecycle `
+            -WorkspaceRoot $root `
+            -WatcherRunningAction { Test-OwnedRecordingWatcherRunning -WorkspaceRoot $root } `
+            -AssertBaselineAction $assertBaseline `
+            -StartProfileAction { Start-OwnedRecordingProfile -RecordingPath $validatedDisk.Path } `
+            -WaitProfileAction { Wait-ForRecordingProfileReady -TimeoutSeconds 60 } `
+            -RecordingChecksAction $runRecordingChecks `
+            -StopProfileAction { Stop-OwnedRecordingProfile }
+    } elseif ($Phase -eq "Baseline") {
+        & $assertBaseline
+    } else {
+        if ([string]::IsNullOrWhiteSpace($configuredPath)) { throw "IPTV_RECORDINGS_PATH is required for recording verification." }
+        $disk = Resolve-RecordingDirectory -Path $configuredPath
+        $env:IPTV_RECORDINGS_PATH = $disk.Path
+        Wait-ForRecordingProfileReady -TimeoutSeconds 60
+        & $runRecordingChecks
+    }
 } finally {
-    try {
-        if ($recordingProfileOwned) { Stop-OwnedRecordingProfile }
-    } finally { Pop-Location }
+    Pop-Location
 }

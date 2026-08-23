@@ -33,9 +33,24 @@ class BlockResult:
 
 
 def validate_local_api_base(api_base_url: str) -> str:
-    parsed = urlsplit(api_base_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+    if not isinstance(api_base_url, str):
         raise ValueError("API base URL must include an http(s) local host")
+    parsed = urlsplit(api_base_url)
+    if (
+        any(ord(character) < 32 or character in {'"', "'"} for character in api_base_url)
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("API base URL must include an http(s) local host")
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise ValueError("API base URL has an invalid port") from exc
     hostname = parsed.hostname.lower()
     if hostname == "localhost":
         return api_base_url.rstrip("/")
@@ -258,7 +273,7 @@ def summarize_sessions(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Bounded local catch-up MP4 streaming load client")
-    parser.add_argument("--api-base-url", required=True)
+    parser.add_argument("--api-base-url", default=os.environ.get("IPTV_API_BASE_URL"))
     parser.add_argument("--device-id", default=os.environ.get("IPTV_LOAD_DEVICE_ID"))
     parser.add_argument("--terminal-token", default=os.environ.get("IPTV_LOAD_TERMINAL_TOKEN"))
     parser.add_argument("--channel-id", required=True)

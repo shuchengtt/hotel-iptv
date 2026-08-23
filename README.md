@@ -13,7 +13,7 @@ Channel catch-up recording is optional. The live stack remains usable without a 
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-catchup.ps1 -Phase Baseline
 ```
 
-5. `-Phase Full` performs the controlled transition: it verifies baseline readiness with recording absent, starts only `recorder-mediamtx` and `recording-manager` after validating the configured disk, waits for their storage/runtime readiness, performs recording checks, then stops only those services if it started them. Stop the recording watcher before `-Phase Full`, otherwise it can independently start the profile and invalidate the baseline. `-Phase Recording` remains available when the profile has already been started externally and never stops it.
+5. `-Phase Full` acquires the recording watcher's workspace mutex for its whole lifecycle. Under that mutex it refuses to run if an owned watcher is live, verifies baseline readiness with recording absent, rechecks for a watcher, starts only `recorder-mediamtx` and `recording-manager` after validating the configured disk, waits for their storage/runtime readiness, performs recording checks, then stops only those services even if `compose up` partially fails. It never stops a watcher automatically; stop or wait for the watcher yourself before running `Full`. `-Phase Recording` remains available when the profile has already been started externally and never stops it.
 
 6. Set terminal credentials in the current shell and run against a reserved published test channel. The disable/enable helpers must change and restore only that channel; restoration is attempted even when the disable helper fails.
 
@@ -38,9 +38,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/load-test-catchup.ps
 
 ## Combined Load Test
 
-`scripts/catchup_load_test.py` uses real terminal API requests and continuously reads API-generated relative `/playback/get` MP4 blocks. It accepts only loopback or private-LAN API base URLs, requires terminal authentication, defaults to 20 sessions for 30 minutes, and caps overrides at those values. It emits JSON with startup latency, response failures, bytes, disconnects, and sustained throughput.
+`scripts/catchup_load_test.py` uses real terminal API requests and continuously reads API-generated relative `/playback/get` MP4 blocks. It accepts only a loopback or private-LAN HTTP(S) origin: host plus an optional port, with no path other than `/`, query, fragment, userinfo, quotes, or control characters. It requires terminal authentication, defaults to 20 sessions for 30 minutes, and caps overrides at those values. It emits JSON with startup latency, response failures, bytes, disconnects, and sustained throughput.
 
-`scripts/load-test-catchup.ps1` runs the existing RTSP client and the catch-up client together. It requires at least ten dynamic recorder paths that are local RTSP/TCP, `record: true`, and source-ready before it starts. It queries that state through the recording-profile network, captures MediaMTX path/session counts, Docker CPU/memory, available Windows disk counters, API/Nginx error lines, process exit codes, and the catch-up client report under `.runtime`. Its generated RTSP container name is unique, and cleanup stops only the two processes and container started by that invocation.
+`scripts/load-test-catchup.ps1` runs the existing RTSP client and the catch-up client together. It requires at least ten dynamic recorder paths that are local RTSP/TCP, `record: true`, and source-ready before it starts. It queries that state through the recording-profile network, captures MediaMTX path/session counts, Docker CPU/memory, available Windows disk counters, API/Nginx error lines, process exit codes, and the catch-up client report under `.runtime`. The API base URL, device ID, and terminal token are passed to the Python client only through its child environment (`IPTV_API_BASE_URL`, `IPTV_LOAD_DEVICE_ID`, and `IPTV_LOAD_TERMINAL_TOKEN`), not its command line. Its generated RTSP container name is unique, and cleanup stops only the two processes and container started by that invocation.
 
 ```powershell
 $env:IPTV_LOAD_DEVICE_ID = '<terminal UUID>'
