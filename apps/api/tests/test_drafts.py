@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from io import BytesIO
 import json
 import os
+from pathlib import Path
 import subprocess
 from uuid import uuid4
 
@@ -692,7 +693,7 @@ def _run_alembic(database_url: str, *arguments: str) -> None:
     }
     result = subprocess.run(
         ["alembic", *arguments],
-        cwd="/app",
+        cwd=Path(__file__).resolve().parents[1],
         env=environment,
         capture_output=True,
         text=True,

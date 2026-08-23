@@ -30,7 +30,8 @@ def test_windows_lifecycle_scripts_preserve_volumes_and_probe_services() -> None
     status = (root / "scripts/status.ps1").read_text(encoding="utf-8")
     assert "docker info" in dev
     assert ".env.example" in dev and "alembic upgrade head" in dev
-    assert "docker compose stop" in stop
+    assert " stop recorder-mediamtx recording-manager" in stop
+    assert " stop mediamtx api nginx" not in stop
     assert " down" not in stop
     assert "8080" in status and "8554" in status
     assert "Read-Host" in dev and "-AsSecureString" in dev

@@ -77,10 +77,12 @@ class FakeRecordingManager:
 
 
 async def eventually(predicate: Callable[[], bool]) -> None:
-    for _ in range(100):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 2
+    while loop.time() < deadline:
         if predicate():
             return
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.01)
     raise AssertionError("condition was not reached")
 
 
