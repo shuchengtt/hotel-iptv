@@ -3,16 +3,43 @@ $root = Split-Path -Parent $PSScriptRoot
 $failed = $false
 Push-Location $root
 try {
+    $watcherScript = Join-Path $PSScriptRoot "recording-watch.ps1"
+    $watcherMetadataPath = Join-Path $root ".runtime\\recording-watch.pid.json"
+    . $watcherScript
+    $watcherOk = $false
+    if (Test-Path -LiteralPath $watcherMetadataPath -PathType Leaf) {
+        try {
+            $metadata = Get-Content -LiteralPath $watcherMetadataPath -Raw | ConvertFrom-Json
+            $watcherOk = Test-WorkspaceOwnedRecordingWatchProcess -ProcessId ([int]$metadata.ProcessId) -WorkspaceRoot $root -ScriptPath $watcherScript
+        } catch { $watcherOk = $false }
+    }
+    Write-Host ("watcher     {0}" -f $(if ($watcherOk) { "running" } else { "stopped" }))
+
+    try {
+        $configuredPath = Get-ConfiguredRecordingPath -WorkspaceRoot $root
+        $disk = Resolve-RecordingDirectory -Path $configuredPath
+        $diskOk = $disk.Available
+    } catch { $diskOk = $false }
+    Write-Host ("recording disk {0}" -f $(if ($diskOk) { "available" } else { "unavailable" }))
+
     docker info *> $null
     if ($LASTEXITCODE -ne 0) { throw "Docker Desktop 未启动或不可用。" }
 
-    $expected = @("postgres", "mediamtx", "api", "nginx")
+    $liveServices = @("postgres", "mediamtx", "api", "nginx")
+    $recordingServices = @("recorder-mediamtx", "recording-manager")
     $rows = @(docker compose ps --format json | ForEach-Object { $_ | ConvertFrom-Json })
+    if (-not [string]::IsNullOrWhiteSpace($configuredPath)) {
+        $env:IPTV_RECORDINGS_PATH = $configuredPath
+        $recordingRows = @(docker compose -f compose.yaml -f compose.recording.yaml --profile recording ps --format json | ForEach-Object { $_ | ConvertFrom-Json })
+        $rows += $recordingRows
+    }
+    $expected = $liveServices + $recordingServices
     foreach ($service in $expected) {
         $row = $rows | Where-Object { $_.Service -eq $service } | Select-Object -First 1
-        $ok = $null -ne $row -and $row.State -eq "running" -and $row.Health -eq "healthy"
-        Write-Host ("{0,-10} {1}" -f $service, $(if ($ok) { "healthy" } else { "unavailable" }))
-        if (-not $ok) { $failed = $true }
+        $isRecorder = $service -in $recordingServices
+        $ok = $null -ne $row -and $row.State -eq "running" -and ($isRecorder -or $row.Health -eq "healthy")
+        Write-Host ("{0,-16} {1}" -f $service, $(if ($ok) { $(if ($isRecorder) { "running" } else { "healthy" }) } else { "unavailable" }))
+        if (-not $isRecorder -and -not $ok) { $failed = $true }
     }
 
     try {
