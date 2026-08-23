@@ -3,7 +3,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -39,6 +39,8 @@ from iptv_api.services.terminal_config import current_published_version
 router = APIRouter(prefix="/api/v1/admin/recordings", tags=["admin-recordings"])
 UTC_RFC3339 = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 RECORDING_SERVICE_ERROR = "录像服务暂不可用"
+RECORDING_CAPACITY_STATE_ERROR = "录像容量状态异常，已按服务异常处理"
+RecordingCapacityState = Literal["normal", "warning", "paused", "offline", "error"]
 
 
 def utc_rfc3339(value: datetime) -> str:
@@ -64,7 +66,7 @@ class RecorderStatusResponse(BaseModel):
 class RecordingOverviewResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    state: str
+    state: RecordingCapacityState
     retention_hours: int
     total_bytes: int | None
     used_bytes: int | None
@@ -167,6 +169,20 @@ def _alert_for_state(state: str) -> str | None:
         "offline": "磁盘离线",
         "error": "服务异常",
     }.get(state)
+
+
+def _normalize_capacity_state(value: object) -> tuple[RecordingCapacityState, bool]:
+    if value == "normal":
+        return "normal", False
+    if value == "warning":
+        return "warning", False
+    if value == "paused":
+        return "paused", False
+    if value == "offline":
+        return "offline", False
+    if value == "error":
+        return "error", False
+    return "error", True
 
 
 def _estimated_writable_seconds(storage: Mapping[str, Any]) -> int | None:
@@ -278,8 +294,7 @@ async def overview(
             alert="服务异常",
             service_error=RECORDING_SERVICE_ERROR,
         )
-    state_value = storage.get("state")
-    state_name = state_value if isinstance(state_value, str) else "error"
+    state_name, invalid_state = _normalize_capacity_state(storage.get("state"))
     return RecordingOverviewResponse(
         state=state_name,
         retention_hours=int(MAX_RECORDING_RETENTION.total_seconds() // 3600),
@@ -290,7 +305,7 @@ async def overview(
         estimated_writable_seconds=_estimated_writable_seconds(storage),
         recorder=coordinator,
         alert=_alert_for_state(state_name),
-        service_error=None,
+        service_error=RECORDING_CAPACITY_STATE_ERROR if invalid_state else None,
     )
 
 

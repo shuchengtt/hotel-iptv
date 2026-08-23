@@ -59,3 +59,41 @@ Pop-Location
 
 `git diff --check` completed without whitespace errors. Vite emitted only its
 existing third-party pure-annotation and bundle-size warnings.
+
+## Review Fix Round 1
+
+This follow-up preserves the scope correction above and addresses all recorded
+P2 findings with red-first regressions.
+
+- Cleanup now enters a single `cleaning` state before confirmation, disables
+  and loads the command while in flight, snapshots the exact selected channels
+  and cutoff, reports API failures with actionable operator feedback, and
+  always resets the state. A successful cleanup whose refresh fails is reported
+  separately so the operator can manually verify the result.
+- Recording capacity states are now a closed backend response contract. Unknown
+  manager values normalize to `error` with `服务异常` and a service warning. The
+  frontend API mapper independently fails closed for malformed or future values.
+- The channel list is now a native named HTML table with scoped headers. The
+  date, hour, and minute controls have explicit accessible names, while the
+  responsive overflow behavior and page layout remain unchanged.
+
+### Review Verification
+
+```powershell
+$env:DATABASE_URL = 'postgresql+asyncpg://iptv:iptv-local-password@localhost:55432/iptv_test'
+pytest tests/test_admin_recordings.py -q
+# 21 passed in 15.72s
+
+Push-Location apps/admin-web
+pnpm exec vitest run src/views/RecordingsView.spec.ts src/components/RecordingTimePicker.spec.ts src/api/admin.spec.ts
+# 23 passed
+pnpm test
+# 90 passed
+pnpm exec vue-tsc --noEmit
+pnpm exec vite build
+# built in 19.46s
+Pop-Location
+```
+
+`git diff --check` completed without whitespace errors. Vite emitted only the
+existing third-party pure-annotation and bundle-size warnings.

@@ -1,4 +1,4 @@
-import ElementPlus, { ElMessageBox } from 'element-plus'
+import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -69,6 +69,18 @@ describe('RecordingsView', () => {
     wrapper.unmount()
   })
 
+  it('uses native table semantics with named column headers', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    const table = wrapper.get('table[aria-label="频道录像状态"]')
+    expect(table.findAll('thead th[scope="col"]').map((header) => header.text())).toEqual([
+      '频道', '录像状态', '可播放时长', '时间选择', '操作',
+    ])
+    expect(table.findAll('tbody tr')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
   it('confirms exact selected channel names and cutoff, then refreshes all recording data', async () => {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     const wrapper = mountView()
@@ -86,6 +98,58 @@ describe('RecordingsView', () => {
     expect(api.cleanupRecordings).toHaveBeenCalledWith({ channelIds: ['channel-2'], cutoff: '2026-08-23T16:05:00Z' })
     expect(api.getRecordingOverview).toHaveBeenCalledTimes(2)
     expect(api.listRecordingChannels).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('prevents duplicate cleanup while in flight and resets the loading state afterwards', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    let resolveCleanup: ((value: { deletedCount: number; skippedActiveCount: number; reclaimedBytes: number }) => void) | undefined
+    api.cleanupRecordings.mockImplementationOnce(() => new Promise((resolve) => { resolveCleanup = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="select-recording-channel-2"]').trigger('click')
+    const cleanupButton = wrapper.get('[data-testid="cleanup-recordings"]')
+    await cleanupButton.trigger('click')
+    await cleanupButton.trigger('click')
+    await flushPromises()
+
+    expect(api.cleanupRecordings).toHaveBeenCalledTimes(1)
+    expect(cleanupButton.classes()).toContain('is-loading')
+    expect(cleanupButton.attributes('disabled')).toBeDefined()
+
+    resolveCleanup?.({ deletedCount: 2, skippedActiveCount: 1, reclaimedBytes: 4096 })
+    await flushPromises()
+    expect(cleanupButton.classes()).not.toContain('is-loading')
+    expect(cleanupButton.attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('reports a cleanup failure to operators and resets the cleanup state', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    const error = vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
+    api.cleanupRecordings.mockRejectedValueOnce({ response: { data: { detail: '录像存储服务不可用' } } })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="select-recording-channel-2"]').trigger('click')
+    const cleanupButton = wrapper.get('[data-testid="cleanup-recordings"]')
+    await cleanupButton.trigger('click')
+    await flushPromises()
+
+    expect(error).toHaveBeenCalledWith('清理录像失败：录像存储服务不可用')
+    expect(cleanupButton.classes()).not.toContain('is-loading')
+    expect(cleanupButton.attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('renders normalized capacity failures as a service warning', async () => {
+    api.getRecordingOverview.mockResolvedValue({
+      ...overview, state: 'error', alert: '服务异常', serviceError: '录像容量状态异常，已按服务异常处理',
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('服务异常')
+    expect(wrapper.text()).toContain('录像容量状态异常，已按服务异常处理')
     wrapper.unmount()
   })
 

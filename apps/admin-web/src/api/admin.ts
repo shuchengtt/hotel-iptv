@@ -250,7 +250,7 @@ interface TerminalStatusApi {
 interface RecordingTimeRangeApi { start: string; end: string }
 
 interface RecordingOverviewApi {
-  state: RecordingOverview['state']
+  state: unknown
   retention_hours: number
   total_bytes: number | null
   used_bytes: number | null
@@ -399,8 +399,10 @@ function mapRuntimeLog(value: RuntimeLogApi): RuntimeLog {
 }
 
 function mapRecordingOverview(value: RecordingOverviewApi): RecordingOverview {
+  const state = isRecordingOverviewState(value.state) ? value.state : 'error'
+  const hasUnknownState = state !== value.state
   return {
-    state: value.state,
+    state,
     retentionHours: value.retention_hours,
     totalBytes: value.total_bytes,
     usedBytes: value.used_bytes,
@@ -408,9 +410,13 @@ function mapRecordingOverview(value: RecordingOverviewApi): RecordingOverview {
     pauseThresholdBytes: value.pause_threshold_bytes,
     estimatedWritableSeconds: value.estimated_writable_seconds,
     recorder: { state: value.recorder.state, lastError: value.recorder.last_error },
-    alert: value.alert,
-    serviceError: value.service_error,
+    alert: hasUnknownState ? '服务异常' : value.alert,
+    serviceError: hasUnknownState ? value.service_error ?? '录像容量状态异常，已按服务异常处理' : value.service_error,
   }
+}
+
+function isRecordingOverviewState(value: unknown): value is RecordingOverview['state'] {
+  return value === 'normal' || value === 'warning' || value === 'paused' || value === 'offline' || value === 'error'
 }
 
 function mapRecordingError(error: unknown): RecordingApiError {

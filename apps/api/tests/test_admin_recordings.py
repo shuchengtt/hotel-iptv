@@ -253,6 +253,23 @@ async def test_overview_exposes_each_capacity_state_and_writable_estimate(
 
 
 @pytest.mark.asyncio
+async def test_overview_normalizes_unknown_capacity_state_to_service_error(
+    admin_recording_api: tuple[AsyncClient, UUID, UUID],
+    recording_manager: FakeRecordingManager,
+) -> None:
+    client, _, _ = admin_recording_api
+    recording_manager.storage_payload["state"] = "capacity_unknown"
+    await login(client)
+
+    response = await client.get("/api/v1/admin/recordings/overview")
+
+    assert response.status_code == 200
+    assert response.json()["state"] == "error"
+    assert response.json()["alert"] == "服务异常"
+    assert response.json()["service_error"] == "录像容量状态异常，已按服务异常处理"
+
+
+@pytest.mark.asyncio
 async def test_channels_use_published_order_and_recording_aggregates(
     admin_recording_api: tuple[AsyncClient, UUID, UUID],
     recording_manager: FakeRecordingManager,

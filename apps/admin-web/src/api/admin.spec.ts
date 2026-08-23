@@ -463,6 +463,22 @@ describe('adminApi 录像管理契约', () => {
     })
   })
 
+  it('将未知录像容量状态收敛为服务异常并保留操作提示', async () => {
+    httpMock.get.mockResolvedValue({
+      data: {
+        state: 'capacity_unknown', retention_hours: 12, total_bytes: 1_000, used_bytes: 400,
+        free_bytes: 600, pause_threshold_bytes: 100, estimated_writable_seconds: 64_800,
+        recorder: { state: 'synced', last_error: null }, alert: null, service_error: null,
+      },
+    })
+
+    const overview = await adminApi.getRecordingOverview()
+
+    expect(overview).toMatchObject({
+      state: 'error', alert: '服务异常', serviceError: '录像容量状态异常，已按服务异常处理',
+    })
+  })
+
   it('将未知预览错误收敛为录像服务不可用', async () => {
     httpMock.get.mockRejectedValue({ response: { data: { detail: { code: 'INTERNAL_PATH', message: 'private details' } } } })
     const api = adminApi as typeof adminApi & { getRecordingManifest: (channelId: string, start: string) => Promise<any> }

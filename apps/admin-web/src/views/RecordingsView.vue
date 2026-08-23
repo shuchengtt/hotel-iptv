@@ -13,6 +13,7 @@ const overview = ref<RecordingOverview | null>(null)
 const channels = ref<RecordingChannelStatus[]>([])
 const serviceError = ref<string | null>(null)
 const loading = ref(false)
+const cleaning = ref(false)
 const selectedIds = ref<string[]>([])
 const previewChannel = ref<RecordingChannelStatus | null>(null)
 const previewStart = ref<string | null>(null)
@@ -91,20 +92,45 @@ function toggleChannel(channelId: string, checked: boolean): void {
 }
 
 async function cleanup(): Promise<void> {
-  if (!selectedChannels.value.length || !cleanupCutoff.value) return
+  if (cleaning.value || !selectedChannels.value.length || !cleanupCutoff.value) return
+  const channelIds = selectedChannels.value.map((channel) => channel.channelId)
   const names = selectedChannels.value.map((channel) => channel.name).join('、')
+  const cutoff = cleanupCutoff.value
+  cleaning.value = true
   try {
-    await ElMessageBox.confirm(`确认清理频道“${names}”在 ${cleanupCutoff.value} 之前的录像？`, '清理录像', {
-      type: 'warning', confirmButtonText: '确认清理', cancelButtonText: '取消',
-    })
-  } catch {
-    return
+    try {
+      await ElMessageBox.confirm(`确认清理频道“${names}”在 ${cutoff} 之前的录像？`, '清理录像', {
+        type: 'warning', confirmButtonText: '确认清理', cancelButtonText: '取消',
+      })
+    } catch {
+      return
+    }
+    let result
+    try {
+      result = await adminApi.cleanupRecordings({ channelIds, cutoff })
+    } catch (error) {
+      ElMessage.error(cleanupErrorMessage(error))
+      return
+    }
+    ElMessage.success(`已回收 ${formatBytes(result.reclaimedBytes)}，删除 ${result.deletedCount} 个文件`)
+    try {
+      await refresh()
+    } catch {
+      ElMessage.warning('录像已清理，但状态刷新失败，请手动刷新确认。')
+    }
+  } finally {
+    cleaning.value = false
   }
-  const result = await adminApi.cleanupRecordings({
-    channelIds: selectedChannels.value.map((channel) => channel.channelId), cutoff: cleanupCutoff.value,
-  })
-  ElMessage.success(`已回收 ${formatBytes(result.reclaimedBytes)}，删除 ${result.deletedCount} 个文件`)
-  await refresh()
+}
+
+function cleanupErrorMessage(error: unknown): string {
+  const detail = (error as { response?: { data?: { detail?: unknown } } }).response?.data?.detail
+  const message = typeof detail === 'string'
+    ? detail
+    : detail && typeof detail === 'object' && 'message' in detail && typeof detail.message === 'string'
+      ? detail.message
+      : '请检查录像服务与存储状态后重试'
+  return `清理录像失败：${message}`
 }
 
 useVisiblePolling(refresh)
@@ -125,17 +151,21 @@ useVisiblePolling(refresh)
     </div>
 
     <section class="recording-table-section" v-loading="loading">
-      <div class="panel-title"><h2>频道录像</h2><span>时间以中国标准时间显示，灰色分钟不可播放。</span><el-tooltip content="清理所选频道的历史录像"><el-button type="danger" plain data-testid="cleanup-recordings" :disabled="selectedChannels.length === 0 || !cleanupCutoff" @click="cleanup"><el-icon><Delete /></el-icon>清理所选</el-button></el-tooltip></div>
-      <div class="recording-table" role="table">
-        <div class="recording-table-head" role="row"><span>频道</span><span>录像状态</span><span>可播放时长</span><span>时间选择</span><span>操作</span></div>
-        <div v-for="channel in channels" :key="channel.channelId" class="recording-table-row" :data-testid="`recording-row-${channel.channelId}`" role="row">
-          <span class="recording-channel-cell"><el-checkbox :model-value="selectedIds.includes(channel.channelId)" :data-testid="`select-recording-${channel.channelId}`" @change="toggleChannel(channel.channelId, Boolean($event))" /><span><strong>{{ channel.number }} · {{ channel.name }}</strong><small>{{ channel.lastWrite ? `最近写入 ${channel.lastWrite}` : '暂无最近写入记录' }}</small></span></span>
-          <span><strong>{{ channel.recorderState === 'synced' ? '已同步' : '待同步' }}</strong><small :class="{ 'recording-gap': channel.gapCount > 0 }">{{ rangeText(channel) }}</small></span>
-          <span>{{ channel.playableSeconds ? formatDuration(channel.playableSeconds) : '-' }}</span>
-          <RecordingTimePicker v-model="selectedStarts[channel.channelId]" :ranges="channel.ranges" :disabled="channel.ranges.length === 0" />
-          <span class="recording-actions"><el-tooltip content="预览录像"><button type="button" class="icon-command" :data-testid="`preview-recording-${channel.channelId}`" :disabled="!selectedStarts[channel.channelId]" @click="preview(channel)"><el-icon><VideoPlay /></el-icon></button></el-tooltip></span>
-        </div>
-        <div v-if="channels.length === 0" class="empty-row">暂无已发布频道录像</div>
+      <div class="panel-title"><h2>频道录像</h2><span>时间以中国标准时间显示，灰色分钟不可播放。</span><el-tooltip content="清理所选频道的历史录像"><el-button type="danger" plain data-testid="cleanup-recordings" :loading="cleaning" :disabled="cleaning || selectedChannels.length === 0 || !cleanupCutoff" @click="cleanup"><el-icon><Delete /></el-icon>清理所选</el-button></el-tooltip></div>
+      <div class="recording-table-scroll">
+        <table class="recording-table" aria-label="频道录像状态">
+          <thead><tr><th scope="col">频道</th><th scope="col">录像状态</th><th scope="col">可播放时长</th><th scope="col">时间选择</th><th scope="col">操作</th></tr></thead>
+          <tbody>
+            <tr v-for="channel in channels" :key="channel.channelId" :data-testid="`recording-row-${channel.channelId}`">
+              <td><div class="recording-channel-cell"><el-checkbox :model-value="selectedIds.includes(channel.channelId)" :data-testid="`select-recording-${channel.channelId}`" @change="toggleChannel(channel.channelId, Boolean($event))" /><span><strong>{{ channel.number }} · {{ channel.name }}</strong><small>{{ channel.lastWrite ? `最近写入 ${channel.lastWrite}` : '暂无最近写入记录' }}</small></span></div></td>
+              <td><strong>{{ channel.recorderState === 'synced' ? '已同步' : '待同步' }}</strong><small :class="{ 'recording-gap': channel.gapCount > 0 }">{{ rangeText(channel) }}</small></td>
+              <td>{{ channel.playableSeconds ? formatDuration(channel.playableSeconds) : '-' }}</td>
+              <td><RecordingTimePicker v-model="selectedStarts[channel.channelId]" :ranges="channel.ranges" :disabled="channel.ranges.length === 0" /></td>
+              <td><div class="recording-actions"><el-tooltip content="预览录像"><button type="button" class="icon-command" :data-testid="`preview-recording-${channel.channelId}`" :disabled="!selectedStarts[channel.channelId]" @click="preview(channel)"><el-icon><VideoPlay /></el-icon></button></el-tooltip></div></td>
+            </tr>
+            <tr v-if="channels.length === 0" class="empty-row"><td colspan="5">暂无已发布频道录像</td></tr>
+          </tbody>
+        </table>
       </div>
     </section>
 

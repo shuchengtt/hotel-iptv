@@ -93,13 +93,13 @@ watch([date, hour, minute], () => {
 
 <template>
   <div class="recording-time-picker" aria-label="录像时间">
-    <select v-model="date" data-testid="recording-date" :disabled="disabled || dates.length === 0">
+    <select v-model="date" data-testid="recording-date" aria-label="录像日期" :disabled="disabled || dates.length === 0">
       <option v-for="item in dates" :key="item" :value="item">{{ item }}</option>
     </select>
-    <select v-model="hour" data-testid="recording-hour" :disabled="disabled || !date">
+    <select v-model="hour" data-testid="recording-hour" aria-label="录像小时" :disabled="disabled || !date">
       <option v-for="item in 24" :key="item" :value="String(item - 1).padStart(2, '0')" :disabled="!hourAvailable(String(item - 1).padStart(2, '0'))">{{ String(item - 1).padStart(2, '0') }}</option>
     </select>
-    <select v-model="minute" data-testid="recording-minute" :disabled="disabled || !hour">
+    <select v-model="minute" data-testid="recording-minute" aria-label="录像分钟" :disabled="disabled || !hour">
       <option v-for="item in 60" :key="item" :value="String(item - 1).padStart(2, '0')" :disabled="!playable(utcForLocal(date, hour, String(item - 1).padStart(2, '0')))">{{ String(item - 1).padStart(2, '0') }}</option>
     </select>
   </div>
