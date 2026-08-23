@@ -1,7 +1,9 @@
 package com.example.iptv.player
 
 import com.example.iptv.data.CatchupBlock
+import com.example.iptv.data.CatchupAvailability
 import com.example.iptv.data.CatchupRange
+import com.example.iptv.data.CatchupRanges
 import java.time.Duration
 import java.time.Instant
 import org.junit.Assert.assertEquals
@@ -36,6 +38,27 @@ class CatchupTimelineTest {
         assertFalse(CatchupTimeline.isMinuteAvailable(Instant.parse("2026-08-24T00:00:00Z"), ranges))
         assertTrue(CatchupTimeline.isMinuteAvailable(Instant.parse("2026-08-24T00:01:00Z"), ranges))
         assertEquals(Instant.parse("2026-08-24T00:02:00Z"), CatchupTimeline.initialMinute(ranges))
+    }
+
+    @Test
+    fun `availability window rejects expired and future selectable minutes`() {
+        val window = range("2026-08-24T00:00:00Z", "2026-08-24T00:10:00Z")
+        val availability = CatchupRanges(
+            channelId = "channel-1",
+            window = window,
+            earliest = Instant.parse("2026-08-24T00:01:00Z"),
+            latest = Instant.parse("2026-08-24T00:09:00Z"),
+            ranges = listOf(range("2026-08-24T00:01:00Z", "2026-08-24T00:09:00Z")),
+            gaps = listOf(
+                range("2026-08-24T00:00:00Z", "2026-08-24T00:01:00Z"),
+                range("2026-08-24T00:09:00Z", "2026-08-24T00:10:00Z"),
+            ),
+            status = CatchupAvailability.AVAILABLE,
+        )
+
+        assertFalse(CatchupTimeline.isMinuteAvailable(Instant.parse("2026-08-23T23:59:00Z"), availability))
+        assertTrue(CatchupTimeline.isMinuteAvailable(Instant.parse("2026-08-24T00:01:00Z"), availability))
+        assertFalse(CatchupTimeline.isMinuteAvailable(Instant.parse("2026-08-24T00:10:00Z"), availability))
     }
 
     @Test
@@ -94,6 +117,17 @@ class CatchupTimelineTest {
         assertEquals(
             CatchupBlockTransition.Gap(Instant.parse("2026-08-24T00:02:00Z")),
             CatchupTimeline.onBlockEnded(0, listOf(block), Instant.parse("2026-08-24T00:03:00Z"), Instant.parse("2026-08-24T00:02:00Z")),
+        )
+    }
+
+    @Test
+    fun `fractional block duration reaches latest position without millisecond truncation`() {
+        val start = Instant.parse("2026-08-24T00:00:00Z")
+        val block = CatchupBlock(start, 0.000000001, "/one-nanosecond.mp4")
+
+        assertEquals(
+            CatchupBlockTransition.Latest(start.plusNanos(1)),
+            CatchupTimeline.onBlockEnded(0, listOf(block), start.plusNanos(1), null),
         )
     }
 

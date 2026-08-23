@@ -1,6 +1,8 @@
 package com.example.iptv.data
 
 import java.io.IOException
+import java.math.BigDecimal
+import java.time.Duration
 import java.time.Instant
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -29,12 +31,19 @@ data class CatchupRanges(
 ) {
     init {
         require(channelId.isNotBlank()) { "回看频道不能为空" }
+        require(ranges.all { it.start >= window.start && it.end <= window.end }) {
+            "回看时间段必须位于查询窗口内"
+        }
         require(ranges.zipWithNext().all { (left, right) -> left.end <= right.start }) {
             "回看时间段必须按时间排序且不能重叠"
+        }
+        require(gaps.zipWithNext().all { (left, right) -> left.end <= right.start }) {
+            "回看空档必须按时间排序且不能重叠"
         }
         require(gaps.all { it.start >= window.start && it.end <= window.end }) {
             "回看空档必须位于查询窗口内"
         }
+        require(gaps == complementOf(ranges, window)) { "回看空档必须与可回放时间段互补" }
         when (status) {
             CatchupAvailability.AVAILABLE -> {
                 require(ranges.isNotEmpty()) { "有录像状态必须包含时间段" }
@@ -48,6 +57,11 @@ data class CatchupRanges(
         }
     }
 
+    fun isSelectableMinute(minute: Instant): Boolean {
+        val selected = minute.truncatedTo(java.time.temporal.ChronoUnit.MINUTES)
+        return window.contains(selected) && ranges.any { it.contains(selected) }
+    }
+
     companion object {
         fun empty(channelId: String, windowStart: Instant, windowEnd: Instant) = CatchupRanges(
             channelId = channelId,
@@ -55,7 +69,7 @@ data class CatchupRanges(
             earliest = null,
             latest = null,
             ranges = emptyList(),
-            gaps = emptyList(),
+            gaps = listOf(CatchupRange(windowStart, windowEnd)),
             status = CatchupAvailability.EMPTY,
         )
     }
@@ -66,9 +80,16 @@ data class CatchupBlock(
     val durationSeconds: Double,
     val url: String,
 ) {
+    val duration: Duration = preciseDuration(durationSeconds)
+    val end: Instant = start.plus(duration)
+
     init {
-        require(durationSeconds > 0.0 && durationSeconds.isFinite()) { "回看分段时长必须为正数" }
+        require(duration <= MAX_BLOCK_DURATION) { "回看分段时长不能超过三十分钟" }
         require(url.isNotBlank()) { "回看分段地址不能为空" }
+    }
+
+    private companion object {
+        val MAX_BLOCK_DURATION: Duration = Duration.ofMinutes(30)
     }
 }
 
@@ -81,12 +102,20 @@ data class CatchupManifest(
 ) {
     init {
         require(blocks.isNotEmpty()) { "回看清单必须包含分段" }
-        require(blocks.zipWithNext().all { (left, right) -> left.start <= right.start }) {
-            "回看分段必须按时间排序"
+        require(actualStart == requestedStart && actualStart == blocks.first().start) {
+            "回看实际开始时间必须等于请求时间和首个分段起点"
         }
-        require(latest > actualStart) { "最新可回放时间必须晚于实际开始时间" }
-        require(nextAvailableStart == null || nextAvailableStart > actualStart) {
-            "下一可回放时间必须晚于当前开始时间"
+        require(blocks.zipWithNext().all { (left, right) -> left.end == right.start }) {
+            "回看分段必须连续且不能跨越录像空档"
+        }
+        val finalEnd = blocks.last().end
+        require(finalEnd <= latest) { "回看分段不能晚于最新可回放时间" }
+        if (finalEnd == latest) {
+            require(nextAvailableStart == null) { "到达最新可回放时间后不能提供下一时间段" }
+        } else {
+            require(nextAvailableStart != null && nextAvailableStart > finalEnd && nextAvailableStart < latest) {
+                "下一可回放时间必须位于当前分段之后且早于最新位置"
+            }
         }
     }
 }
@@ -155,7 +184,10 @@ internal data class CatchupBlockPayload(
 internal data class CatchupErrorPayload(val detail: CatchupErrorDetail? = null)
 
 @Serializable
-internal data class CatchupErrorDetail(val code: String? = null)
+internal data class CatchupErrorDetail(
+    val code: String? = null,
+    val message: String? = null,
+)
 
 internal fun CatchupRangesPayload.toDomain(): CatchupRanges = CatchupRanges(
     channelId = channelId,
@@ -178,3 +210,27 @@ internal fun CatchupManifestPayload.toDomain(): CatchupManifest = CatchupManifes
     blocks = blocks.map { CatchupBlock(Instant.parse(it.start), it.durationSeconds, it.url) },
     nextAvailableStart = nextAvailableStart?.let(Instant::parse),
 )
+
+private fun complementOf(ranges: List<CatchupRange>, window: CatchupRange): List<CatchupRange> {
+    var cursor = window.start
+    val gaps = mutableListOf<CatchupRange>()
+    for (range in ranges) {
+        if (cursor < range.start) gaps += CatchupRange(cursor, range.start)
+        cursor = range.end
+    }
+    if (cursor < window.end) gaps += CatchupRange(cursor, window.end)
+    return gaps
+}
+
+private fun preciseDuration(seconds: Double): Duration {
+    require(seconds.isFinite() && seconds > 0.0) { "回看分段时长必须为正数" }
+    return try {
+        Duration.ofNanos(
+            BigDecimal.valueOf(seconds)
+                .movePointRight(9)
+                .longValueExact(),
+        )
+    } catch (error: ArithmeticException) {
+        throw IllegalArgumentException("回看分段时长必须精确到纳秒", error)
+    }
+}

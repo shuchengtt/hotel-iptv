@@ -109,6 +109,32 @@ class CatchupRepositoryTest {
     }
 
     @Test
+    fun `structured five hundred errors stay retryable and retain diagnostics`() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setResponseCode(503).setBody(
+                """{"detail":{"code":"RECORDER_UNAVAILABLE","message":"recorder offline"}}""",
+            ),
+        )
+        server.start()
+        try {
+            val error = assertThrows(RetryableConnectionException::class.java) {
+                kotlinx.coroutines.runBlocking {
+                    HttpTerminalApi().fetchCatchupRanges(
+                        server.url("/").toString(),
+                        TerminalCredentials("device-1", "token-1"),
+                        "channel-1",
+                    )
+                }
+            }
+            assertEquals("RECORDER_UNAVAILABLE", error.diagnosticCode)
+            assertEquals("recorder offline", error.diagnosticMessage)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun `network failures remain retryable`() = runTest {
         val server = MockWebServer()
         server.start()
@@ -133,6 +159,74 @@ class CatchupRepositoryTest {
         assertEquals("http://iptv.local", gateway.serverUrl)
         assertEquals(TerminalCredentials("device-1", "token-1"), gateway.credentials)
         assertEquals("channel-1", gateway.channelId)
+    }
+
+    @Test
+    fun `ranges outside the effective window and non complement gaps are rejected`() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                rangesJson().replace("\"window_end\":\"2026-08-24T00:10:00Z\"", "\"window_end\":\"2026-08-24T00:05:00Z\""),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                rangesJson().replace("\"gaps\":[]", "\"gaps\":[{\"start\":\"2026-08-24T00:00:00Z\",\"end\":\"2026-08-24T00:01:00Z\"}]"),
+            ),
+        )
+        server.start()
+        try {
+            repeat(2) {
+                assertThrows(MalformedCatchupResponseException::class.java) {
+                    kotlinx.coroutines.runBlocking {
+                        HttpTerminalApi().fetchCatchupRanges(
+                            server.url("/").toString(),
+                            TerminalCredentials("device-1", "token-1"),
+                            "channel-1",
+                        )
+                    }
+                }
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `manifest rejects mismatched starts gaps and invalid latest boundaries`() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                manifestJson().replace("\"actual_start\":\"2026-08-24T00:00:30Z\"", "\"actual_start\":\"2026-08-24T00:00:31Z\""),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"requested_start":"2026-08-24T00:00:30Z","actual_start":"2026-08-24T00:00:30Z","latest":"2026-08-24T00:00:45Z","blocks":[{"start":"2026-08-24T00:00:30Z","duration_seconds":5.0,"url":"/one.mp4"},{"start":"2026-08-24T00:00:40Z","duration_seconds":5.0,"url":"/two.mp4"}],"next_available_start":null}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                manifestJson().replace("\"latest\":\"2026-08-24T00:40:00Z\"", "\"latest\":\"2026-08-24T00:00:59Z\""),
+            ),
+        )
+        server.start()
+        try {
+            repeat(3) {
+                assertThrows(MalformedCatchupResponseException::class.java) {
+                    kotlinx.coroutines.runBlocking {
+                        HttpTerminalApi().fetchCatchupManifest(
+                            server.url("/").toString(),
+                            TerminalCredentials("device-1", "token-1"),
+                            "channel-1",
+                            Instant.parse("2026-08-24T00:00:30Z"),
+                        )
+                    }
+                }
+            }
+        } finally {
+            server.shutdown()
+        }
     }
 }
 
@@ -168,8 +262,8 @@ private class FakeCatchupGateway : CatchupGateway {
 private fun rangesJson(extra: String = "") = """
     {
       "channel_id":"channel-1",
-      "window_start":"2026-08-23T12:00:00Z",
-      "window_end":"2026-08-24T00:00:00Z",
+      "window_start":"2026-08-24T00:00:00Z",
+      "window_end":"2026-08-24T00:10:00Z",
       "earliest":"2026-08-24T00:00:00Z",
       "latest":"2026-08-24T00:10:00Z",
       "ranges":[{"start":"2026-08-24T00:00:00Z","end":"2026-08-24T00:10:00Z"}],
@@ -182,7 +276,7 @@ private fun manifestJson() = """
     {
       "requested_start":"2026-08-24T00:00:30Z",
       "actual_start":"2026-08-24T00:00:30Z",
-      "latest":"2026-08-24T00:10:00Z",
+      "latest":"2026-08-24T00:40:00Z",
       "blocks":[{"start":"2026-08-24T00:00:30Z","duration_seconds":30.0,"url":"/playback/channel-1.mp4"}],
       "next_available_start":"2026-08-24T00:30:00Z"
     }

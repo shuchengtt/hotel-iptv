@@ -46,7 +46,12 @@ interface TerminalApi {
     suspend fun register(serverUrl: String, installationId: String, appVersion: String): RegistrationResult
 }
 
-class RetryableConnectionException(message: String, cause: Throwable? = null) : IOException(message, cause)
+class RetryableConnectionException(
+    message: String,
+    cause: Throwable? = null,
+    val diagnosticCode: String? = null,
+    val diagnosticMessage: String? = null,
+) : IOException(message, cause)
 
 class RegistrationRejectedException(message: String) : IOException(message)
 
@@ -210,10 +215,16 @@ class HttpTerminalApi(
     ): T {
         val payload = response.body?.string().orEmpty()
         if (!response.isSuccessful) {
-            val code = runCatching { json.decodeFromString<CatchupErrorPayload>(payload).detail?.code }
+            val detail = runCatching { json.decodeFromString<CatchupErrorPayload>(payload).detail }
                 .getOrNull()
-            if (!code.isNullOrBlank()) throw CatchupApiException(CatchupError.fromBackend(code))
-            if (response.code >= 500) throw RetryableConnectionException("回看服务暂时不可用")
+            if (response.code >= 500) {
+                throw RetryableConnectionException(
+                    message = "回看服务暂时不可用",
+                    diagnosticCode = detail?.code,
+                    diagnosticMessage = detail?.message,
+                )
+            }
+            if (!detail?.code.isNullOrBlank()) throw CatchupApiException(CatchupError.fromBackend(requireNotNull(detail.code)))
             throw CatchupApiException(CatchupError.fromBackend("HTTP_${response.code}"))
         }
         return runCatching { decode(payload) }

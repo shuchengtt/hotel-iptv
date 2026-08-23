@@ -2,6 +2,7 @@ package com.example.iptv.player
 
 import com.example.iptv.data.CatchupBlock
 import com.example.iptv.data.CatchupRange
+import com.example.iptv.data.CatchupRanges
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -35,6 +36,9 @@ object CatchupTimeline {
     fun isMinuteAvailable(minute: Instant, ranges: List<CatchupRange>): Boolean =
         ranges.any { it.contains(minute.truncatedTo(ChronoUnit.MINUTES)) }
 
+    fun isMinuteAvailable(minute: Instant, availability: CatchupRanges): Boolean =
+        availability.isSelectableMinute(minute)
+
     fun initialMinute(ranges: List<CatchupRange>): Instant? = ranges.lastOrNull()
         ?.end
         ?.minusNanos(1)
@@ -63,7 +67,7 @@ object CatchupTimeline {
     ): CatchupBlockTransition {
         val next = blocks.getOrNull(blockIndex + 1)
         if (next != null) return CatchupBlockTransition.Next(next)
-        return if (blocks.getOrNull(blockIndex)?.end() == latest) {
+        return if (blocks.getOrNull(blockIndex)?.end == latest) {
             CatchupBlockTransition.Latest(latest)
         } else {
             CatchupBlockTransition.Gap(nextAvailableStart)
@@ -72,6 +76,4 @@ object CatchupTimeline {
 
     fun preserveChannelTime(position: Instant, targetRanges: List<CatchupRange>): Instant? =
         position.takeIf { time -> targetRanges.any { it.contains(time) } }
-
-    private fun CatchupBlock.end(): Instant = start.plusMillis((durationSeconds * 1_000).toLong())
 }
