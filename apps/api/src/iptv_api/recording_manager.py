@@ -91,6 +91,19 @@ class CleanupResponse(BaseModel):
     reclaimed_bytes: int
 
 
+class EmergencyCleanupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_free_bytes: int
+
+    @field_validator("target_free_bytes", mode="before")
+    @classmethod
+    def validate_target_free_bytes(cls, value: object) -> object:
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError("目标可用空间无效")
+        return value
+
+
 def rfc3339(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
@@ -125,6 +138,21 @@ def post_cleanup(request: CleanupRequest) -> CleanupResponse:
             channels=request.channel_paths,
             cutoff=request.cutoff,
         )
+    except RecordingStorageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return cleanup_response(result)
+
+
+@app.post("/internal/v1/emergency-cleanup", response_model=CleanupResponse)
+def post_emergency_cleanup(request: EmergencyCleanupRequest) -> CleanupResponse:
+    status = storage.storage_status()
+    if (
+        status.total_bytes is None
+        or request.target_free_bytes >= status.total_bytes
+    ):
+        raise HTTPException(status_code=422, detail="目标可用空间无效")
+    try:
+        result = storage.emergency_cleanup(target_free_bytes=request.target_free_bytes)
     except RecordingStorageError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return cleanup_response(result)

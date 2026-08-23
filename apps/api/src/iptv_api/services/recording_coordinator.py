@@ -37,7 +37,7 @@ class RecorderControl(Protocol):
 class RecordingManager(Protocol):
     def storage(self) -> dict[str, Any]: ...
 
-    def cleanup(self) -> dict[str, Any]: ...
+    def emergency_cleanup(self, *, target_free_bytes: int) -> dict[str, Any]: ...
 
 
 SpecLoader = Callable[[], Awaitable[list[RecordingSpec]]]
@@ -142,7 +142,10 @@ class RecordingCoordinator:
             storage = await asyncio.to_thread(self._recording_manager.storage)
             paused = _is_paused(storage)
             if paused:
-                await asyncio.to_thread(self._recording_manager.cleanup)
+                await asyncio.to_thread(
+                    self._recording_manager.emergency_cleanup,
+                    target_free_bytes=_safe_margin_target(storage),
+                )
                 storage = await asyncio.to_thread(self._recording_manager.storage)
                 paused = _is_paused(storage)
             await asyncio.to_thread(self._apply_specs, specs, paused)
@@ -205,3 +208,10 @@ def _is_paused(storage: Mapping[str, Any]) -> bool:
         and not isinstance(threshold, bool)
         and free < threshold
     )
+
+
+def _safe_margin_target(storage: Mapping[str, Any]) -> int:
+    threshold = storage.get("pause_threshold_bytes")
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold <= 0:
+        raise ValueError("录像安全余量无效")
+    return threshold

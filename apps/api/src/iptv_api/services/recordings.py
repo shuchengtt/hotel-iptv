@@ -263,6 +263,26 @@ class RecordingManagerClient(_RecorderHttpClient):
         if cutoff is not None:
             payload["cutoff"] = _rfc3339(cutoff)
         response = self._object(self._request("POST", "/internal/v1/cleanup", payload))
+        return self._cleanup_result(response)
+
+    def emergency_cleanup(self, *, target_free_bytes: int) -> dict[str, Any]:
+        if (
+            not isinstance(target_free_bytes, int)
+            or isinstance(target_free_bytes, bool)
+            or target_free_bytes <= 0
+        ):
+            raise RecorderSchemaError("目标可用空间无效")
+        response = self._object(
+            self._request(
+                "POST",
+                "/internal/v1/emergency-cleanup",
+                {"target_free_bytes": target_free_bytes},
+            )
+        )
+        return self._cleanup_result(response)
+
+    @staticmethod
+    def _cleanup_result(response: Mapping[str, Any]) -> dict[str, Any]:
         deleted = response.get("deleted_paths")
         skipped = response.get("skipped_active_paths")
         reclaimed = response.get("reclaimed_bytes")

@@ -140,6 +140,9 @@ def test_recording_manager_uses_internal_routes_and_strict_payloads() -> None:
             ("POST", f"{base_url}/internal/v1/cleanup"): HttpResponse(
                 200, b'{"deleted_paths":["live/cctv1/old.mp4"],"skipped_active_paths":[],"reclaimed_bytes":123}'
             ),
+            ("POST", f"{base_url}/internal/v1/emergency-cleanup"): HttpResponse(
+                200, b'{"deleted_paths":["live/cctv1/old.mp4"],"skipped_active_paths":[],"reclaimed_bytes":123}'
+            ),
         }
     )
     client = RecordingManagerClient(base_url=base_url, transport=transport)
@@ -154,6 +157,15 @@ def test_recording_manager_uses_internal_routes_and_strict_payloads() -> None:
         f"{base_url}/internal/v1/cleanup",
         {"channel_paths": ["live/cctv1"], "cutoff": "2026-08-24T00:00:00Z"},
     )
+    assert client.emergency_cleanup(target_free_bytes=50)["reclaimed_bytes"] == 123
+    assert transport.requests[-1] == (
+        "POST",
+        f"{base_url}/internal/v1/emergency-cleanup",
+        {"target_free_bytes": 50},
+    )
+    for invalid_target in (0, -1, True, 1.5):
+        with pytest.raises(RecorderSchemaError):
+            client.emergency_cleanup(target_free_bytes=invalid_target)
 
 
 def test_merge_timespans_discards_invalid_values_and_tolerates_one_second_jitter() -> None:

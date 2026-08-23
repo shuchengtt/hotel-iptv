@@ -42,7 +42,8 @@ class FakeRecorderControl:
 class FakeRecordingManager:
     def __init__(self, state: str = "normal") -> None:
         self.state = state
-        self.cleanup_calls = 0
+        self.ordinary_cleanup_calls = 0
+        self.emergency_cleanup_targets: list[int] = []
         self.fail = False
 
     def storage(self) -> dict:
@@ -57,7 +58,11 @@ class FakeRecordingManager:
         }
 
     def cleanup(self) -> dict:
-        self.cleanup_calls += 1
+        self.ordinary_cleanup_calls += 1
+        return {"deleted_paths": [], "skipped_active_paths": [], "reclaimed_bytes": 0}
+
+    def emergency_cleanup(self, *, target_free_bytes: int) -> dict:
+        self.emergency_cleanup_targets.append(target_free_bytes)
         return {"deleted_paths": [], "skipped_active_paths": [], "reclaimed_bytes": 0}
 
 
@@ -183,16 +188,19 @@ async def test_paused_capacity_disables_recording_and_recovery_restores_it() -> 
     coordinator = coordinator_for([wanted], control, manager)
 
     await coordinator.start()
-    coordinator.request_reconcile()
-    await eventually(lambda: bool(control.events))
-    assert manager.cleanup_calls == 1
-    assert control.events[-1][2] is not None
-    assert control.events[-1][2]["record"] is False
+    try:
+        coordinator.request_reconcile()
+        await eventually(lambda: bool(control.events))
+        assert manager.emergency_cleanup_targets == [25]
+        assert manager.ordinary_cleanup_calls == 0
+        assert control.events[-1][2] is not None
+        assert control.events[-1][2]["record"] is False
 
-    manager.state = "normal"
-    coordinator.request_reconcile()
-    await eventually(lambda: len(control.events) == 2)
-    await coordinator.shutdown()
+        manager.state = "normal"
+        coordinator.request_reconcile()
+        await eventually(lambda: len(control.events) == 2)
+    finally:
+        await coordinator.shutdown()
 
     assert control.events[-1] == (
         "replace",

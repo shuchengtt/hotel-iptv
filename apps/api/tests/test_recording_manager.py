@@ -103,6 +103,52 @@ def test_manager_cleanup_returns_normalized_deleted_and_active_paths(tmp_path, m
     }
 
 
+def test_manager_emergency_cleanup_stops_when_target_free_space_is_restored(
+    tmp_path, monkeypatch
+) -> None:
+    import iptv_api.recording_manager as manager
+    from iptv_api.services.recording_storage import RecordingStorage
+
+    class TestRemoval:
+        def unlink(self, *, root, channel_parts, filename) -> None:
+            root.joinpath(*channel_parts, filename).unlink()
+
+    oldest = write_segment(tmp_path, "news", datetime(2026, 8, 24, 8), 5)
+    retained = write_segment(tmp_path, "news", datetime(2026, 8, 24, 8, 1), 7)
+    active = write_segment(tmp_path, "news", datetime(2026, 8, 24, 9), 11)
+    monkeypatch.setattr(
+        manager,
+        "storage",
+        RecordingStorage(
+            tmp_path,
+            disk_usage=lambda _: DiskUsage(100, 90, 10),
+            removal=TestRemoval(),
+        ),
+    )
+
+    client = TestClient(manager.app)
+    response = client.post(
+        "/internal/v1/emergency-cleanup", json={"target_free_bytes": 15}
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "deleted_paths": ["news/" + oldest.name],
+        "skipped_active_paths": ["news/" + active.name],
+        "reclaimed_bytes": 5,
+    }
+    assert not oldest.exists()
+    assert retained.exists()
+    assert active.exists()
+    for invalid_target in (0, -1, True, 1.5, "15", 100, 101):
+        assert client.post(
+            "/internal/v1/emergency-cleanup",
+            json={"target_free_bytes": invalid_target},
+        ).status_code == 422
+    assert retained.exists()
+    assert active.exists()
+
+
 @pytest.mark.parametrize("cutoff", [0, 1.5, True, False])
 def test_manager_cleanup_rejects_non_rfc3339_cutoff_json_values(tmp_path, monkeypatch, cutoff) -> None:
     import iptv_api.recording_manager as manager
