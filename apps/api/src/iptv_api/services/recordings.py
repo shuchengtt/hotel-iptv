@@ -10,6 +10,9 @@ from iptv_api.config import Settings
 from iptv_api.services.mediamtx import HttpRequestTransport, HttpResponse, UrlLibTransport
 
 
+MAX_RECORDING_RETENTION = timedelta(hours=12)
+
+
 class RecorderError(RuntimeError):
     pass
 
@@ -232,11 +235,16 @@ class RecordingManagerClient(_RecorderHttpClient):
     def channels(self) -> dict[str, Any]:
         payload = self._object(self._request("GET", "/internal/v1/channels"))
         channels = payload.get("channels")
-        if not isinstance(channels, list) or not all(
-            isinstance(item, dict)
-            and isinstance(item.get("path"), str)
-            and isinstance(item.get("last_write"), str)
-            for item in channels
+        if (
+            set(payload) != {"channels"}
+            or not isinstance(channels, list)
+            or not all(
+                isinstance(item, dict)
+                and set(item) == {"path", "last_write"}
+                and isinstance(item["path"], str)
+                and isinstance(item["last_write"], str)
+                for item in channels
+            )
         ):
             raise RecorderSchemaError()
         return dict(payload)
@@ -259,7 +267,8 @@ class RecordingManagerClient(_RecorderHttpClient):
         skipped = response.get("skipped_active_paths")
         reclaimed = response.get("reclaimed_bytes")
         if (
-            not isinstance(deleted, list)
+            set(response) != {"deleted_paths", "skipped_active_paths", "reclaimed_bytes"}
+            or not isinstance(deleted, list)
             or not all(isinstance(item, str) for item in deleted)
             or not isinstance(skipped, list)
             or not all(isinstance(item, str) for item in skipped)
@@ -334,12 +343,11 @@ def build_playback_blocks(
     *,
     now: datetime,
     retention: timedelta = timedelta(hours=12),
-    playback_base_path: str = "/playback/get",
 ) -> list[PlaybackBlock]:
     if retention <= timedelta(0):
         raise RecorderSchemaError("录像保留窗口无效")
     window_end = _utc(now)
-    window_start = window_end - retention
+    window_start = window_end - min(retention, MAX_RECORDING_RETENTION)
     requested = max(_utc(start), window_start)
     if requested >= window_end:
         return []
@@ -364,7 +372,7 @@ def build_playback_blocks(
         while block_start < interval.end:
             duration = min(1800.0, (interval.end - block_start).total_seconds())
             duration_text = format(duration, "g")
-            url = f"{playback_base_path}?{urlencode([('path', _path_name(path)), ('start', _rfc3339(block_start)), ('duration', duration_text), ('format', 'mp4')])}"
+            url = f"/playback/get?{urlencode([('path', _path_name(path)), ('start', _rfc3339(block_start)), ('duration', duration_text), ('format', 'mp4')])}"
             blocks.append(PlaybackBlock(block_start, duration, url))
             block_start += timedelta(seconds=duration)
     return blocks

@@ -235,3 +235,74 @@ def test_build_playback_blocks_returns_nothing_when_request_starts_in_a_gap() ->
     )
 
     assert blocks == []
+
+
+def test_build_playback_blocks_never_expands_retention_beyond_twelve_hours() -> None:
+    now = utc("2026-08-24T12:00:00Z")
+    blocks = build_playback_blocks(
+        "live/cctv1",
+        utc("2026-08-23T23:00:00Z"),
+        [
+            RecordingTimespan(
+                utc("2026-08-23T22:00:00Z"), utc("2026-08-24T01:00:00Z")
+            )
+        ],
+        now=now,
+        retention=timedelta(hours=24),
+    )
+
+    assert blocks[0].start == utc("2026-08-24T00:00:00Z")
+
+
+def test_build_playback_blocks_rejects_caller_controlled_playback_base_path() -> None:
+    with pytest.raises(TypeError):
+        build_playback_blocks(
+            "live/cctv1",
+            utc("2026-08-24T00:00:00Z"),
+            [
+                RecordingTimespan(
+                    utc("2026-08-24T00:00:00Z"), utc("2026-08-24T00:01:00Z")
+                )
+            ],
+            now=utc("2026-08-24T01:00:00Z"),
+            playback_base_path="http://recorder-mediamtx:9996/get",
+        )
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "method", "http_method"),
+    [
+        (
+            "/internal/v1/channels",
+            b'{"channels":[],"unexpected":true}',
+            "channels",
+            "GET",
+        ),
+        (
+            "/internal/v1/channels",
+            b'{"channels":[{"path":"live/cctv1","last_write":"2026-08-24T00:00:00Z","unexpected":true}]}',
+            "channels",
+            "GET",
+        ),
+        (
+            "/internal/v1/cleanup",
+            b'{"deleted_paths":[],"skipped_active_paths":[],"reclaimed_bytes":0,"unexpected":true}',
+            "cleanup",
+            "POST",
+        ),
+    ],
+)
+def test_recording_manager_rejects_extra_response_fields(
+    path: str, body: bytes, method: str, http_method: str
+) -> None:
+    base_url = "http://recording-manager:8010"
+    transport = FakeRequestTransport(
+        {(http_method, f"{base_url}{path}"): HttpResponse(200, body)}
+    )
+    client = RecordingManagerClient(base_url=base_url, transport=transport)
+
+    with pytest.raises(RecorderSchemaError):
+        if method == "channels":
+            client.channels()
+        else:
+            client.cleanup()
