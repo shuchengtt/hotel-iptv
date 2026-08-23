@@ -123,6 +123,7 @@ def test_manager_emergency_cleanup_stops_when_target_free_space_is_restored(
             tmp_path,
             disk_usage=lambda _: DiskUsage(100, 90, 10),
             removal=TestRemoval(),
+            allocated_size=lambda stat: stat.st_size,
         ),
     )
 

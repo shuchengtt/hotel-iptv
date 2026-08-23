@@ -101,6 +101,7 @@ def test_emergency_cleanup_removes_oldest_finalized_segments_until_margin(tmp_pa
         tmp_path,
         disk_usage=lambda _: DiskUsage(100, 90, 10),
         removal=TestRemoval(),
+        allocated_size=lambda stat: stat.st_size,
     )
 
     result = storage.emergency_cleanup(target_free_bytes=20)
@@ -112,6 +113,32 @@ def test_emergency_cleanup_removes_oldest_finalized_segments_until_margin(tmp_pa
     ]
     assert result.reclaimed_bytes == 12
     assert active_news.exists() and active_sports.exists()
+
+
+def test_emergency_cleanup_rejects_unattainable_target_without_deleting_history(
+    tmp_path,
+) -> None:
+    from iptv_api.services.recording_storage import (
+        RecordingStorage,
+        RecordingStorageError,
+    )
+
+    oldest = write_segment(tmp_path, "news", datetime(2026, 8, 24, 8), 5)
+    retained = write_segment(tmp_path, "news", datetime(2026, 8, 24, 8, 1), 7)
+    active = write_segment(tmp_path, "news", datetime(2026, 8, 24, 9), 11)
+    storage = RecordingStorage(
+        tmp_path,
+        disk_usage=lambda _: DiskUsage(100, 90, 10),
+        removal=TestRemoval(),
+        allocated_size=lambda stat: stat.st_size,
+    )
+
+    with pytest.raises(RecordingStorageError, match="无法通过安全清理达到"):
+        storage.emergency_cleanup(target_free_bytes=30)
+
+    assert oldest.exists()
+    assert retained.exists()
+    assert active.exists()
 
 
 def test_missing_unwritable_malformed_and_disappearing_files_return_stable_results(

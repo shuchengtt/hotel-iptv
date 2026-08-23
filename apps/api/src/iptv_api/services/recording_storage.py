@@ -49,6 +49,7 @@ class RecordingSegment:
     path: str
     start: datetime
     size_bytes: int
+    allocated_bytes: int = field(repr=False)
     location: Path = field(repr=False, compare=False)
 
 
@@ -158,10 +159,12 @@ class RecordingStorage:
         disk_usage: Callable[[Path], DiskUsage] = shutil.disk_usage,
         writable: Callable[[Path], bool] | None = None,
         removal: RemovalPrimitive | None = None,
+        allocated_size: Callable[[os.stat_result], int] | None = None,
     ) -> None:
         self.root = Path(root).resolve(strict=False)
         self._disk_usage = disk_usage
         self._writable = writable or (lambda path: os.access(path, os.W_OK))
+        self._allocated_size = allocated_size or _allocated_size
         self._removal = removal or (
             DescriptorAnchoredRemoval()
             if descriptor_anchored_removal_available()
@@ -234,13 +237,31 @@ class RecordingStorage:
         )
 
     def emergency_cleanup(self, *, target_free_bytes: int) -> CleanupResult:
-        if target_free_bytes < 0:
+        if (
+            not isinstance(target_free_bytes, int)
+            or isinstance(target_free_bytes, bool)
+            or target_free_bytes < 0
+        ):
             raise RecordingStorageError("目标可用空间无效")
         status = self.storage_status()
         if status.free_bytes is None:
             return CleanupResult([], [], 0)
+        grouped = self._segments_by_channel()
+        active_paths = {
+            max(segments, key=lambda item: (item.start, item.path)).path
+            for segments in grouped.values()
+            if segments
+        }
+        safely_reclaimable = sum(
+            segment.allocated_bytes
+            for segments in grouped.values()
+            for segment in segments
+            if segment.path not in active_paths
+        )
+        if status.free_bytes + safely_reclaimable < target_free_bytes:
+            raise RecordingStorageError("目标可用空间无法通过安全清理达到")
         return self._cleanup_segments(
-            self._segments_by_channel(),
+            grouped,
             cutoff=None,
             target_free_bytes=target_free_bytes,
             initial_free_bytes=status.free_bytes,
@@ -274,6 +295,7 @@ class RecordingStorage:
         ]
         deleted_paths: list[str] = []
         reclaimed_bytes = 0
+        reclaimed_allocation_bytes = 0
         for channel, segment in all_segments:
             if segment.path in active_paths:
                 continue
@@ -281,7 +303,7 @@ class RecordingStorage:
                 continue
             if (
                 target_free_bytes is not None
-                and initial_free_bytes + reclaimed_bytes >= target_free_bytes
+                and initial_free_bytes + reclaimed_allocation_bytes >= target_free_bytes
             ):
                 break
             try:
@@ -294,6 +316,7 @@ class RecordingStorage:
                 continue
             deleted_paths.append(segment.path)
             reclaimed_bytes += segment.size_bytes
+            reclaimed_allocation_bytes += segment.allocated_bytes
         return CleanupResult(deleted_paths, skipped_active_paths, reclaimed_bytes)
 
     def _segments_by_channel(
@@ -350,7 +373,14 @@ class RecordingStorage:
             if not location.is_file():
                 return None
             start = datetime.strptime(match.group("timestamp"), "%Y-%m-%d_%H-%M-%S-%f")
+            allocated_bytes = self._allocated_size(stat)
         except (OSError, ValueError, RecordingStorageError):
+            return None
+        if (
+            not isinstance(allocated_bytes, int)
+            or isinstance(allocated_bytes, bool)
+            or allocated_bytes < 0
+        ):
             return None
         try:
             relative = location.relative_to(self.root).as_posix()
@@ -360,6 +390,7 @@ class RecordingStorage:
             path=relative,
             start=start.replace(tzinfo=UTC),
             size_bytes=stat.st_size,
+            allocated_bytes=allocated_bytes,
             location=location,
         )
 
@@ -368,3 +399,10 @@ class RecordingStorage:
             candidate.relative_to(self.root)
         except ValueError as exc:
             raise RecordingStorageError("录像路径超出根目录") from exc
+
+
+def _allocated_size(stat: os.stat_result) -> int:
+    blocks = getattr(stat, "st_blocks", None)
+    if isinstance(blocks, int) and not isinstance(blocks, bool) and blocks > 0:
+        return blocks * 512
+    return int(stat.st_size)

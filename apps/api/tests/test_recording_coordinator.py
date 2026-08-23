@@ -45,16 +45,21 @@ class FakeRecordingManager:
         self.ordinary_cleanup_calls = 0
         self.emergency_cleanup_targets: list[int] = []
         self.fail = False
+        self.emergency_error: Exception | None = None
+        self.recovers_after_cleanup = False
+        self.total_bytes = 100
+        self.free_bytes = 50
+        self.pause_threshold_bytes = 25
 
     def storage(self) -> dict:
         if self.fail:
             raise RecorderConnectionError()
         return {
             "state": self.state,
-            "total_bytes": 100,
-            "used_bytes": 50,
-            "free_bytes": 50,
-            "pause_threshold_bytes": 25,
+            "total_bytes": self.total_bytes,
+            "used_bytes": self.total_bytes - self.free_bytes,
+            "free_bytes": self.free_bytes,
+            "pause_threshold_bytes": self.pause_threshold_bytes,
         }
 
     def cleanup(self) -> dict:
@@ -63,6 +68,11 @@ class FakeRecordingManager:
 
     def emergency_cleanup(self, *, target_free_bytes: int) -> dict:
         self.emergency_cleanup_targets.append(target_free_bytes)
+        if self.emergency_error is not None:
+            raise self.emergency_error
+        if self.recovers_after_cleanup:
+            self.state = "normal"
+            self.free_bytes = target_free_bytes
         return {"deleted_paths": [], "skipped_active_paths": [], "reclaimed_bytes": 0}
 
 
@@ -212,6 +222,83 @@ async def test_paused_capacity_disables_recording_and_recovery_restores_it() -> 
             "record": True,
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_cleanup_rejection_still_disables_recording_on_small_volume() -> None:
+    wanted = RecordingSpec(uuid4(), "live/cctv1", "rtsp://mediamtx:8554/live/cctv1")
+    control = FakeRecorderControl(
+        {
+            "live/cctv1": {
+                "source": "rtsp://mediamtx:8554/live/cctv1",
+                "sourceOnDemand": False,
+                "rtspTransport": "tcp",
+                "record": True,
+            }
+        }
+    )
+    manager = FakeRecordingManager(state="paused")
+    manager.total_bytes = 50 * 1024**3
+    manager.free_bytes = 1
+    manager.pause_threshold_bytes = 50 * 1024**3
+    manager.emergency_error = RuntimeError("target rejected")
+    coordinator = coordinator_for([wanted], control, manager)
+
+    await coordinator.start()
+    try:
+        coordinator.request_reconcile()
+        await eventually(lambda: bool(control.events))
+        await eventually(lambda: coordinator.status()["last_error"] == "录像清理失败")
+    finally:
+        await coordinator.shutdown()
+
+    assert manager.emergency_cleanup_targets == [50 * 1024**3]
+    assert control.events == [
+        (
+            "replace",
+            "live/cctv1",
+            {
+                "source": "rtsp://mediamtx:8554/live/cctv1",
+                "sourceOnDemand": False,
+                "rtspTransport": "tcp",
+                "record": False,
+            },
+        )
+    ]
+    assert coordinator.status() == {
+        "state": "pending_sync",
+        "last_error": "录像清理失败",
+    }
+
+
+@pytest.mark.asyncio
+async def test_successful_cleanup_restores_recording_after_capacity_recovers() -> None:
+    wanted = RecordingSpec(uuid4(), "live/cctv1", "rtsp://mediamtx:8554/live/cctv1")
+    control = FakeRecorderControl(
+        {
+            "live/cctv1": {
+                "source": "rtsp://mediamtx:8554/live/cctv1",
+                "sourceOnDemand": False,
+                "rtspTransport": "tcp",
+                "record": False,
+            }
+        }
+    )
+    manager = FakeRecordingManager(state="paused")
+    manager.recovers_after_cleanup = True
+    coordinator = coordinator_for([wanted], control, manager)
+
+    await coordinator.start()
+    try:
+        coordinator.request_reconcile()
+        await eventually(lambda: bool(control.events))
+        await eventually(lambda: coordinator.status()["state"] == "synced")
+    finally:
+        await coordinator.shutdown()
+
+    assert control.events[-1][2] is not None
+    assert control.events[-1][2]["record"] is True
+    assert coordinator.status() == {"state": "synced", "last_error": None}
 
 
 @pytest.mark.asyncio

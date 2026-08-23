@@ -141,13 +141,21 @@ class RecordingCoordinator:
             specs = await self._load_specs()
             storage = await asyncio.to_thread(self._recording_manager.storage)
             paused = _is_paused(storage)
+            cleanup_failed = False
             if paused:
-                await asyncio.to_thread(
-                    self._recording_manager.emergency_cleanup,
-                    target_free_bytes=_safe_margin_target(storage),
-                )
-                storage = await asyncio.to_thread(self._recording_manager.storage)
-                paused = _is_paused(storage)
+                try:
+                    await asyncio.to_thread(
+                        self._recording_manager.emergency_cleanup,
+                        target_free_bytes=_safe_margin_target(storage),
+                    )
+                    storage = await asyncio.to_thread(self._recording_manager.storage)
+                    paused = _is_paused(storage)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    cleanup_failed = True
+                    paused = True
+                    logger.exception("Failed to reclaim recording capacity")
             await asyncio.to_thread(self._apply_specs, specs, paused)
         except asyncio.CancelledError:
             raise
@@ -156,8 +164,8 @@ class RecordingCoordinator:
             self._last_error = "录像服务异常"
             logger.exception("Failed to reconcile recording configuration")
         else:
-            self._state = "synced"
-            self._last_error = None
+            self._state = "pending_sync" if cleanup_failed else "synced"
+            self._last_error = "录像清理失败" if cleanup_failed else None
 
     async def _load_specs_from_database(self) -> list[RecordingSpec]:
         async with self._session_factory() as session:
