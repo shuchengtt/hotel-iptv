@@ -11,6 +11,7 @@ from iptv_api.routes.admin_auth import router as admin_auth_router
 from iptv_api.routes.admin_content import router as admin_content_router
 from iptv_api.routes.admin_publish import router as admin_publish_router
 from iptv_api.routes.admin_runtime import router as admin_runtime_router
+from iptv_api.routes.admin_recordings import router as admin_recordings_router
 from iptv_api.routes.admin_vod import router as admin_vod_router
 from iptv_api.routes.terminal import router as terminal_router
 from iptv_api.routes.terminal import websocket_router as terminal_websocket_router
@@ -53,6 +54,7 @@ app.include_router(admin_auth_router)
 app.include_router(admin_content_router)
 app.include_router(admin_publish_router)
 app.include_router(admin_runtime_router)
+app.include_router(admin_recordings_router)
 app.include_router(admin_vod_router)
 app.include_router(terminal_router)
 app.include_router(terminal_catchup_router)
