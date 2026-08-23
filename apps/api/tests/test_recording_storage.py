@@ -141,6 +141,46 @@ def test_emergency_cleanup_rejects_unattainable_target_without_deleting_history(
     assert active.exists()
 
 
+def test_emergency_cleanup_rejects_unattainable_sparse_finalized_file_without_deleting(
+    tmp_path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    from iptv_api.services.recording_storage import (
+        RecordingStorage,
+        RecordingStorageError,
+    )
+
+    sparse_finalized = write_segment(tmp_path, "news", datetime(2026, 8, 24, 8))
+    with sparse_finalized.open("r+b") as handle:
+        handle.truncate(64 * 1024**2)
+    active = write_segment(tmp_path, "news", datetime(2026, 8, 24, 9), 1)
+    original_stat = type(sparse_finalized).stat
+
+    def sparse_stat(path, *, follow_symlinks=True):
+        result = original_stat(path, follow_symlinks=follow_symlinks)
+        if path == sparse_finalized:
+            return SimpleNamespace(
+                st_mode=result.st_mode,
+                st_size=result.st_size,
+                st_blocks=0,
+            )
+        return result
+
+    monkeypatch.setattr(type(sparse_finalized), "stat", sparse_stat)
+    storage = RecordingStorage(
+        tmp_path,
+        disk_usage=lambda _: DiskUsage(100, 90, 10),
+        removal=TestRemoval(),
+    )
+
+    with pytest.raises(RecordingStorageError, match="无法通过安全清理达到"):
+        storage.emergency_cleanup(target_free_bytes=11)
+
+    assert sparse_finalized.exists()
+    assert active.exists()
+
+
 def test_missing_unwritable_malformed_and_disappearing_files_return_stable_results(
     tmp_path, monkeypatch
 ) -> None:

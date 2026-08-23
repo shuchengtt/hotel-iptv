@@ -403,6 +403,6 @@ class RecordingStorage:
 
 def _allocated_size(stat: os.stat_result) -> int:
     blocks = getattr(stat, "st_blocks", None)
-    if isinstance(blocks, int) and not isinstance(blocks, bool) and blocks > 0:
+    if isinstance(blocks, int) and not isinstance(blocks, bool) and blocks >= 0:
         return blocks * 512
     return int(stat.st_size)
