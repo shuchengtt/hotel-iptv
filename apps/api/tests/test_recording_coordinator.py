@@ -1,0 +1,264 @@
+import asyncio
+from collections.abc import Awaitable, Callable
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import delete
+
+from iptv_api.models import CurrentPublishedVersion, PublishedVersion
+from iptv_api.services.recording_coordinator import (
+    RecordingCoordinator,
+    RecordingSpec,
+    load_current_recording_specs,
+)
+from iptv_api.services.recordings import RecorderConnectionError
+
+
+class FakeRecorderControl:
+    def __init__(self, configs: dict[str, dict] | None = None) -> None:
+        self.configs = configs or {}
+        self.events: list[tuple[str, str, dict | None]] = []
+        self.fail = False
+
+    def list_path_configs(self) -> list[dict]:
+        if self.fail:
+            raise RecorderConnectionError()
+        return [{"name": name, **config} for name, config in self.configs.items()]
+
+    def add_path(self, name: str, config: dict) -> None:
+        self.events.append(("add", name, dict(config)))
+        self.configs[name] = dict(config)
+
+    def replace_path(self, name: str, config: dict) -> None:
+        self.events.append(("replace", name, dict(config)))
+        self.configs[name] = dict(config)
+
+    def delete_path(self, name: str) -> bool:
+        self.events.append(("delete", name, None))
+        self.configs.pop(name, None)
+        return True
+
+
+class FakeRecordingManager:
+    def __init__(self, state: str = "normal") -> None:
+        self.state = state
+        self.cleanup_calls = 0
+        self.fail = False
+
+    def storage(self) -> dict:
+        if self.fail:
+            raise RecorderConnectionError()
+        return {
+            "state": self.state,
+            "total_bytes": 100,
+            "used_bytes": 50,
+            "free_bytes": 50,
+            "pause_threshold_bytes": 25,
+        }
+
+    def cleanup(self) -> dict:
+        self.cleanup_calls += 1
+        return {"deleted_paths": [], "skipped_active_paths": [], "reclaimed_bytes": 0}
+
+
+async def eventually(predicate: Callable[[], bool]) -> None:
+    for _ in range(100):
+        if predicate():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("condition was not reached")
+
+
+def coordinator_for(
+    specs: list[RecordingSpec],
+    control: FakeRecorderControl,
+    manager: FakeRecordingManager,
+) -> RecordingCoordinator:
+    async def load_specs() -> list[RecordingSpec]:
+        return specs
+
+    return RecordingCoordinator(
+        recorder_control=control,
+        recording_manager=manager,
+        load_specs=load_specs,
+        interval_seconds=3600,
+    )
+
+
+@pytest.mark.asyncio
+async def test_load_current_recording_specs_uses_only_published_public_channels(
+    db_session,
+) -> None:
+    channel_id = uuid4()
+    await db_session.execute(delete(CurrentPublishedVersion))
+    version = PublishedVersion(
+        public_payload={
+            "channels": [
+                {"id": str(channel_id), "media_path": "/live/cctv1"},
+            ]
+        },
+        private_source_payload_encrypted={"channels": "must not be read"},
+    )
+    db_session.add(version)
+    await db_session.flush()
+    db_session.add(CurrentPublishedVersion(published_version_id=version.id))
+    await db_session.flush()
+
+    assert await load_current_recording_specs(db_session) == [
+        RecordingSpec(
+            channel_id=channel_id,
+            path="live/cctv1",
+            source_url="rtsp://mediamtx:8554/live/cctv1",
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_adds_missing_replaces_changed_and_deletes_stale_paths() -> None:
+    wanted = RecordingSpec(uuid4(), "live/cctv1", "rtsp://mediamtx:8554/live/cctv1")
+    control = FakeRecorderControl(
+        {
+            "live/cctv1": {
+                "source": "rtsp://old.example/cctv1",
+                "sourceOnDemand": True,
+                "rtspTransport": "udp",
+                "record": False,
+            },
+            "live/stale": {"source": "rtsp://mediamtx:8554/live/stale"},
+        }
+    )
+    coordinator = coordinator_for([wanted], control, FakeRecordingManager())
+
+    await coordinator.start()
+    coordinator.request_reconcile()
+    await eventually(lambda: len(control.events) == 2)
+    await eventually(lambda: coordinator.status()["state"] == "synced")
+    await coordinator.shutdown()
+
+    assert control.events == [
+        (
+            "replace",
+            "live/cctv1",
+            {
+                "source": "rtsp://mediamtx:8554/live/cctv1",
+                "sourceOnDemand": False,
+                "rtspTransport": "tcp",
+                "record": True,
+            },
+        ),
+        ("delete", "live/stale", None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_adds_missing_path_with_recording_enabled() -> None:
+    wanted = RecordingSpec(uuid4(), "live/cctv1", "rtsp://mediamtx:8554/live/cctv1")
+    control = FakeRecorderControl()
+    coordinator = coordinator_for([wanted], control, FakeRecordingManager())
+
+    await coordinator.start()
+    coordinator.request_reconcile()
+    await eventually(lambda: bool(control.events))
+    await coordinator.shutdown()
+
+    assert control.events == [
+        (
+            "add",
+            "live/cctv1",
+            {
+                "source": "rtsp://mediamtx:8554/live/cctv1",
+                "sourceOnDemand": False,
+                "rtspTransport": "tcp",
+                "record": True,
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_paused_capacity_disables_recording_and_recovery_restores_it() -> None:
+    wanted = RecordingSpec(uuid4(), "live/cctv1", "rtsp://mediamtx:8554/live/cctv1")
+    control = FakeRecorderControl()
+    manager = FakeRecordingManager(state="paused")
+    coordinator = coordinator_for([wanted], control, manager)
+
+    await coordinator.start()
+    coordinator.request_reconcile()
+    await eventually(lambda: bool(control.events))
+    assert manager.cleanup_calls == 1
+    assert control.events[-1][2] is not None
+    assert control.events[-1][2]["record"] is False
+
+    manager.state = "normal"
+    coordinator.request_reconcile()
+    await eventually(lambda: len(control.events) == 2)
+    await coordinator.shutdown()
+
+    assert control.events[-1] == (
+        "replace",
+        "live/cctv1",
+        {
+            "source": "rtsp://mediamtx:8554/live/cctv1",
+            "sourceOnDemand": False,
+            "rtspTransport": "tcp",
+            "record": True,
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_recorder_or_manager_failure_is_recorded_for_retry_without_raising() -> None:
+    wanted = RecordingSpec(uuid4(), "live/cctv1", "rtsp://mediamtx:8554/live/cctv1")
+    control = FakeRecorderControl()
+    manager = FakeRecordingManager()
+    manager.fail = True
+    coordinator = coordinator_for([wanted], control, manager)
+
+    await coordinator.start()
+    coordinator.request_reconcile()
+    await eventually(lambda: coordinator.status()["last_error"] == "录像服务异常")
+    await coordinator.shutdown()
+
+    assert control.events == []
+    assert coordinator.status()["last_error"] == "录像服务异常"
+
+
+@pytest.mark.asyncio
+async def test_repeated_publish_notifications_coalesce_to_one_pending_reconcile() -> None:
+    wanted = RecordingSpec(uuid4(), "live/cctv1", "rtsp://mediamtx:8554/live/cctv1")
+    control = FakeRecorderControl()
+    coordinator = coordinator_for([wanted], control, FakeRecordingManager())
+
+    await coordinator.start()
+    coordinator.request_reconcile()
+    coordinator.request_reconcile()
+    coordinator.request_reconcile()
+    await eventually(lambda: bool(control.events))
+    await asyncio.sleep(0)
+    await coordinator.shutdown()
+
+    assert control.events == [
+        (
+            "add",
+            "live/cctv1",
+            {
+                "source": "rtsp://mediamtx:8554/live/cctv1",
+                "sourceOnDemand": False,
+                "rtspTransport": "tcp",
+                "record": True,
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_and_joins_background_task() -> None:
+    coordinator = coordinator_for([], FakeRecorderControl(), FakeRecordingManager())
+
+    await coordinator.start()
+    task = coordinator._task
+    await coordinator.shutdown()
+
+    assert task is not None
+    assert task.done()
+    assert coordinator._task is None

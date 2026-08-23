@@ -15,6 +15,8 @@ from iptv_api.routes.admin_vod import router as admin_vod_router
 from iptv_api.routes.terminal import router as terminal_router
 from iptv_api.routes.terminal import websocket_router as terminal_websocket_router
 from iptv_api.services.mediamtx import MediaMtxClient
+from iptv_api.services.recording_coordinator import RecordingCoordinator
+from iptv_api.services.recordings import RecordingManagerClient, RecorderControlClient
 from iptv_api.services.streams import StreamManager, load_current_stream_specs
 from iptv_api.services.ws_hub import WsHub
 
@@ -26,16 +28,23 @@ READINESS_TIMEOUT_SECONDS = 3.0
 async def lifespan(app: FastAPI):
     media_client = MediaMtxClient()
     stream_manager = StreamManager(media_client=media_client)
+    recording_coordinator = RecordingCoordinator(
+        recorder_control=RecorderControlClient(),
+        recording_manager=RecordingManagerClient(),
+    )
     app.state.media_client = media_client
     app.state.stream_manager = stream_manager
+    app.state.recording_coordinator = recording_coordinator
     app.state.ws_hub = WsHub()
     await asyncio.to_thread(media_client.list_paths)
     async with session_factory() as session:
         specs = await load_current_stream_specs(session)
     await stream_manager.restore(specs)
+    await recording_coordinator.start()
     try:
         yield
     finally:
+        await recording_coordinator.shutdown()
         await stream_manager.shutdown()
 
 app = FastAPI(title="酒店 IPTV API", version="1.0.0")

@@ -63,7 +63,7 @@ async def test_readiness_times_out_a_stalled_postgres_check(monkeypatch) -> None
             await asyncio.sleep(60)
 
     monkeypatch.setattr(main_module, "session_factory", lambda: StalledSession())
-    monkeypatch.setattr(main_module, "READINESS_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(main_module, "READINESS_TIMEOUT_SECONDS", 0.1)
     monkeypatch.setattr(
         main_module.MediaMtxClient,
         "list_paths",
@@ -75,3 +75,60 @@ async def test_readiness_times_out_a_stalled_postgres_check(monkeypatch) -> None
     )
 
     assert dependencies == {"postgres": "down", "mediamtx": "up"}
+
+
+@pytest.mark.asyncio
+async def test_lifespan_starts_live_api_when_recording_services_are_unavailable(
+    monkeypatch,
+) -> None:
+    events: list[str] = []
+
+    class FakeMediaMtx:
+        def list_paths(self) -> list[dict]:
+            events.append("live-readiness")
+            return []
+
+    class FakeStreamManager:
+        def __init__(self, media_client) -> None:
+            self.media_client = media_client
+
+        async def restore(self, specs) -> None:
+            events.append("live-restored")
+
+        async def shutdown(self) -> None:
+            events.append("live-shutdown")
+
+    class FakeCoordinator:
+        async def start(self) -> None:
+            events.append("recording-started")
+
+        async def shutdown(self) -> None:
+            events.append("recording-shutdown")
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+    monkeypatch.setattr(main_module, "MediaMtxClient", FakeMediaMtx)
+    monkeypatch.setattr(main_module, "StreamManager", FakeStreamManager)
+    monkeypatch.setattr(main_module, "RecordingCoordinator", lambda **_: FakeCoordinator())
+    monkeypatch.setattr(main_module, "session_factory", lambda: FakeSession())
+
+    async def empty_specs(_):
+        return []
+
+    monkeypatch.setattr(main_module, "load_current_stream_specs", empty_specs)
+
+    async with main_module.lifespan(app):
+        assert events == ["live-readiness", "live-restored", "recording-started"]
+
+    assert events == [
+        "live-readiness",
+        "live-restored",
+        "recording-started",
+        "recording-shutdown",
+        "live-shutdown",
+    ]

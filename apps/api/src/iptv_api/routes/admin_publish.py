@@ -36,6 +36,9 @@ async def publish(
         request.app.state.stream_manager,
         request.app.state.ws_hub,
         vod_dir=settings.vod_dir,
+        recording_coordinator=getattr(
+            request.app.state, "recording_coordinator", None
+        ),
     )
     try:
         result = await service.publish(admin_session.admin.id)

@@ -32,6 +32,15 @@ from iptv_api.services.publish import (
 )
 
 
+class BrokenRecordingCoordinator:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def request_reconcile(self) -> None:
+        self.calls += 1
+        raise RuntimeError("recorder unavailable")
+
+
 class FakeProbe:
     def __init__(self, *, compatible: bool = True) -> None:
         self.compatible = compatible
@@ -769,6 +778,34 @@ async def test_broadcast_failure_does_not_turn_committed_publish_into_error(
     current = await db_session.scalar(select(CurrentPublishedVersion))
     assert current is not None
     assert current.published_version_id == result.id
+
+
+@pytest.mark.asyncio
+async def test_recorder_notification_failure_does_not_change_committed_live_publish(
+    db_session, publish_state
+) -> None:
+    coordinator = BrokenRecordingCoordinator()
+    manager = FakeStreamManager()
+    hub = FakeWsHub()
+    service = PublishService(
+        db_session,
+        FakeProbe(),
+        manager,
+        hub,
+        recording_coordinator=coordinator,
+    )
+
+    result = await service.publish(publish_state.actor_id)
+
+    current = await db_session.scalar(select(CurrentPublishedVersion))
+    audit = await db_session.get(AuditLog, result.job_id)
+    assert current is not None
+    assert current.published_version_id == result.id
+    assert audit is not None
+    assert audit.action == "发布成功"
+    assert manager.restored == []
+    assert hub.events == [{"type": "config_published", "version": result.version}]
+    assert coordinator.calls == 1
 
 
 @pytest.mark.asyncio

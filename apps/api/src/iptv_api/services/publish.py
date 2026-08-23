@@ -37,6 +37,10 @@ class BroadcastHub(Protocol):
     async def broadcast(self, event: dict[str, Any]) -> None: ...
 
 
+class RecordingReconciler(Protocol):
+    def request_reconcile(self) -> None: ...
+
+
 class PublishedVersionRead(BaseModel):
     id: UUID
     version: int
@@ -85,12 +89,14 @@ class PublishService:
         ws_hub: BroadcastHub,
         *,
         vod_dir: Path | None = None,
+        recording_coordinator: RecordingReconciler | None = None,
     ) -> None:
         self._session = session
         self._source_probe = source_probe
         self._stream_manager = stream_manager
         self._ws_hub = ws_hub
         self._vod_dir = vod_dir or Settings().vod_dir
+        self._recording_coordinator = recording_coordinator
 
     async def publish(self, actor_id: UUID) -> PublishedVersionRead:
         job_id = uuid4()
@@ -183,6 +189,14 @@ class PublishService:
             raise PublishRejected(message, job_id) from exc
 
         assert candidate is not None
+        if self._recording_coordinator is not None:
+            try:
+                self._recording_coordinator.request_reconcile()
+            except Exception:
+                logger.exception(
+                    "Failed to request recording reconciliation for committed publication",
+                    extra={"version": candidate.version},
+                )
         event = {"type": "config_published", "version": candidate.version}
         try:
             await self._ws_hub.broadcast(event)
