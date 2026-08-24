@@ -4,6 +4,29 @@ import unittest
 
 
 class NginxConfigTest(unittest.TestCase):
+    def test_live_hls_is_streamed_from_internal_mediamtx_with_bounded_cache(self) -> None:
+        config = (Path(__file__).with_name("default.conf")).read_text(encoding="utf-8")
+
+        location = re.search(
+            r"location /live-hls/\s*\{(?P<body>.*?)\n\s*\}",
+            config,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(location)
+        body = location.group("body") if location else ""
+        self.assertIn("rewrite ^/live-hls/(.*)$ /$1 break;", body)
+        self.assertIn("proxy_pass http://mediamtx:8888;", body)
+        self.assertIn("proxy_buffering off;", body)
+        self.assertIn("proxy_request_buffering off;", body)
+        self.assertIn("proxy_read_timeout 30s;", body)
+        self.assertIn("add_header Cache-Control $live_hls_cache_control always;", body)
+        self.assertRegex(
+            config,
+            r"~\*\\\.m3u8\$\s+\"no-store, no-cache, must-revalidate\";",
+        )
+        self.assertIn('default "public, max-age=30";', config)
+        self.assertNotIn("immutable", config)
+
     def test_preview_hls_is_proxied_to_internal_mediamtx_listener(self) -> None:
         config = (Path(__file__).with_name("default.conf")).read_text(encoding="utf-8")
 

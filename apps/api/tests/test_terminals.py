@@ -496,6 +496,10 @@ async def test_config_projects_only_public_fields_and_supports_etag_cache(
     assert payload["channels"][0]["rtsp_url"] == (
         "rtsp://hotel.local:8554/live/cctv1"
     )
+    assert payload["channels"][0]["preferred_protocol"] == "hls"
+    assert payload["channels"][0]["hls_url"] == (
+        "http://hotel.local:8080/live-hls/live/cctv1/index.m3u8"
+    )
     assert payload["channels"][0]["logo_url"] == payload["hotel"]["logo_url"]
     assert payload["announcements"][0]["title"] == "停水通知"
     assert payload["vod"][0]["cover_url"] == payload["hotel"]["logo_url"]

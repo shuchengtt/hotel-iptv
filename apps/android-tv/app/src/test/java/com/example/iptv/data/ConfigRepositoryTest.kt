@@ -80,7 +80,12 @@ class ConfigRepositoryTest {
         val fixture = fixture(cache = cache)
         fixture.repository.loadCached()
         fixture.gateway.next = ConfigFetch.Updated(
-            configJson(8).replace("rtsp://192.168.1.10:8554", "http://outside.example"),
+            configJson(8)
+                .replace("rtsp://192.168.1.10:8554", "http://outside.example")
+                .replace(
+                    "http://192.168.1.10:8080/live-hls",
+                    "rtsp://outside.example",
+                ),
             "W/\"iptv-config-8\"",
         )
 
@@ -88,6 +93,35 @@ class ConfigRepositoryTest {
 
         assertEquals(7L, (fixture.repository.state.value as ConfigState.Ready).config.version)
         assertEquals(0, cache.replaceCount)
+    }
+
+    @Test
+    fun `configuration defaults historical channel protocol to HLS`() {
+        val decoded = Json { ignoreUnknownKeys = true }
+            .decodeFromString<PublishedConfig>(configJson(1))
+            .validate()
+
+        assertEquals("hls", decoded.channels.single().preferredProtocol)
+        assertEquals(
+            "http://192.168.1.10:8080/live-hls/live/cctv1/index.m3u8",
+            decoded.channels.single().hlsUrl,
+        )
+    }
+
+    @Test
+    fun `configuration rejects unknown preferred protocol`() {
+        val payload = configJson(1).replace(
+            "\"hls_url\":",
+            "\"preferred_protocol\": \"udp\", \"hls_url\":",
+        )
+
+        val result = runCatching {
+            Json { ignoreUnknownKeys = true }
+                .decodeFromString<PublishedConfig>(payload)
+                .validate()
+        }
+
+        assertTrue(result.isFailure)
     }
 
     @Test
@@ -217,7 +251,8 @@ private fun configJson(version: Long) = """
         "slug": "cctv-1",
         "sort_order": 1,
         "logo_url": null,
-        "rtsp_url": "rtsp://192.168.1.10:8554/cctv-1"
+        "rtsp_url": "rtsp://192.168.1.10:8554/live/cctv1",
+        "hls_url": "http://192.168.1.10:8080/live-hls/live/cctv1/index.m3u8"
       }],
       "announcements": []
     }

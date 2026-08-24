@@ -36,6 +36,7 @@ data class Channel(
     @SerialName("logo_url") val logoUrl: String? = null,
     @SerialName("rtsp_url") val rtspUrl: String,
     @SerialName("hls_url") val hlsUrl: String? = null,
+    @SerialName("preferred_protocol") val preferredProtocol: String = "hls",
 )
 
 @Serializable
@@ -85,6 +86,9 @@ fun PublishedConfig.validate(): PublishedConfig {
         require(channel.number > 0) { "频道号必须大于 0" }
         val rtspOk = runCatching { URI(channel.rtspUrl).scheme.equals("rtsp", true) }.getOrDefault(false)
         val hlsOk = channel.hlsUrl?.let { runCatching { URI(it).scheme in setOf("http", "https") }.getOrDefault(false) } ?: false
+        require(channel.preferredProtocol in setOf("hls", "rtsp")) {
+            "频道 ${channel.number} 的首选播放协议无效"
+        }
         require(rtspOk || hlsOk) {
             "频道 ${channel.number} 的播放地址无效"
         }

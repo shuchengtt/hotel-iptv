@@ -27,6 +27,7 @@ public class ConfigJsonParserTest {
                 value.getHotel().getGalleryUrls().get(0));
         assertEquals("rtsp://192.168.81.140:8554/live/cctv1",
                 value.getChannels().get(0).getRtspUrl());
+        assertEquals("hls", value.getChannels().get(0).getPreferredProtocol());
         assertEquals("今晚进行网络维护", value.getAnnouncements().get(0).getSummary());
         assertEquals(0, value.getVod().size());
     }
@@ -61,6 +62,21 @@ public class ConfigJsonParserTest {
         assertNull(value.getChannels().get(0).getRtspUrl());
         assertEquals("https://192.168.81.140/live/cctv2/index.m3u8",
                 value.getChannels().get(0).getHlsUrl());
+    }
+
+    @Test
+    public void parsesExplicitPreferredProtocolAndRejectsUnknownValue() throws Exception {
+        PublishedConfig value = new ConfigJsonParser().parse(fixtureWithChannels(
+                channel("rtsp-first", 6, "rtsp://host/live", "http://host/live.m3u8",
+                        "rtsp")
+        ));
+
+        assertEquals("rtsp", value.getChannels().get(0).getPreferredProtocol());
+        assertInvalid(
+                fixtureWithChannels(channel("bad", 7, "rtsp://host/live",
+                        "http://host/live.m3u8", "udp")),
+                "频道 7 的首选播放协议无效"
+        );
     }
 
     @Test
@@ -171,6 +187,11 @@ public class ConfigJsonParserTest {
     }
 
     private static String channel(String id, int number, String rtspUrl, String hlsUrl) {
+        return channel(id, number, rtspUrl, hlsUrl, null);
+    }
+
+    private static String channel(String id, int number, String rtspUrl, String hlsUrl,
+                                  String preferredProtocol) {
         return "{"
                 + "\"id\": \"" + id + "\","
                 + "\"number\": " + number + ","
@@ -180,6 +201,8 @@ public class ConfigJsonParserTest {
                 + "\"logo_url\": null,"
                 + "\"rtsp_url\": " + jsonString(rtspUrl) + ","
                 + "\"hls_url\": " + jsonString(hlsUrl)
+                + (preferredProtocol == null ? "" : ",\"preferred_protocol\": "
+                + jsonString(preferredProtocol))
                 + "}";
     }
 

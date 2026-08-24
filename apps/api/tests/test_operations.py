@@ -57,11 +57,38 @@ def test_api_has_external_egress_without_exposing_postgres() -> None:
     assert "  egress:" in network_definitions
 
 
-def test_hls_preview_uses_on_demand_remux_to_limit_resource_usage() -> None:
+def test_live_hls_is_kept_warm_for_immediate_terminal_playback() -> None:
     root = workspace_root()
     config = (root / "infra/mediamtx/mediamtx.yml").read_text(encoding="utf-8")
-    assert "hlsAlwaysRemux: false" in config
+    assert "hlsAlwaysRemux: true" in config
     assert "hlsVariant: fmp4" in config
+
+
+def test_only_core_compose_services_restart_unless_stopped() -> None:
+    compose = (workspace_root() / "compose.yaml").read_text(encoding="utf-8")
+
+    def service(name: str, next_name: str | None) -> str:
+        value = compose.split(f"  {name}:", 1)[1]
+        return value.split(
+            f"\n  {next_name}:" if next_name else "\nnetworks:", 1
+        )[0]
+
+    service_order = [
+        ("postgres", "mediamtx"),
+        ("mediamtx", "api"),
+        ("api", "rtsp-load-test"),
+        ("rtsp-load-test", "admin-web"),
+        ("admin-web", "migrate"),
+        ("migrate", "nginx"),
+        ("nginx", None),
+    ]
+    expected = {"postgres", "mediamtx", "api", "admin-web", "nginx"}
+    for name, next_name in service_order:
+        body = service(name, next_name)
+        if name in expected:
+            assert "restart: unless-stopped" in body
+        else:
+            assert "restart:" not in body
 
 
 def test_rtsp_load_test_uses_real_processes_and_mediamtx_api() -> None:
