@@ -233,7 +233,7 @@ No video content is stored by this feature. Diagnostics and short bounded logs a
 
 ### Phase 0: Baseline Gate
 
-- Test the existing local-HLS diagnostic APK on the physical set-top box.
+- Test the existing local-HLS diagnostic APK in the local MuMu emulator.
 - Record all CCTV1 through CCTV10 startup times, rebuffer events, audio presence, codecs, resolution, and visible defects.
 - Record the same minimum evidence from the modern Android environment.
 - Do not tune final buffer constants until this baseline is captured.
@@ -293,9 +293,11 @@ No video content is stored by this feature. Diagnostics and short bounded logs a
 
 ### 15.3 Device Matrix
 
-- Android 4.4.2 physical set-top box.
-- Modern Android TV app on the available emulator or device.
+- Android 4.4 compatibility APK installed in the local MuMu emulator.
+- Modern Android TV APK installed in the same local MuMu emulator.
 - CCTV1 through CCTV10, including channel navigation, numeric entry, rapid switching, retry, and fallback.
+
+Android 4.4 runtime behavior on a physical device is not an acceptance gate for this iteration. API 19 compatibility remains enforced by `minSdk 19`, unit tests, lint, APK manifest checks, and v1/v2 signature checks.
 
 ### 15.4 Load and Soak Tests
 
@@ -323,6 +325,6 @@ No video content is stored by this feature. Diagnostics and short bounded logs a
 ## 17. Risks and Decisions Deferred by Evidence
 
 - A source with GOP longer than 2 seconds may fail the switching target even when all application changes are correct. Per-channel re-encoding requires separate approval after source evidence is shown.
-- Android 4.4 vendor decoders vary. IJKPlayer or another native decoder is considered only after a reproducible failure remains with compliant H.264/AAC local HLS.
+- The MuMu emulator cannot prove Android 4.4 vendor-decoder behavior. IJKPlayer or another native decoder is outside this iteration and requires separate physical-device evidence.
 - Docker Desktop may not be suitable for reliable multicast ingress or continuous production operation. This does not block the single-machine demonstration, but production deployment requires a separate infrastructure decision.
 - The exact HLS segment duration may need adjustment after the physical-device baseline. Any change must preserve stability and be validated against both client types.
