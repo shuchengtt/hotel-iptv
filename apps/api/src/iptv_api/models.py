@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Float,
     Identity,
     Integer,
     String,
@@ -249,6 +250,10 @@ class StreamRuntime(Timestamped, Base):
             "state IN ('disabled', 'starting', 'running', 'reconnecting', 'error')",
             name="ck_stream_runtimes_state",
         ),
+        CheckConstraint(
+            "processing_profile IN ('copy', 'audio_transcode', 'audio_resync')",
+            name="ck_stream_runtimes_processing_profile",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
@@ -256,6 +261,23 @@ class StreamRuntime(Timestamped, Base):
     state: Mapped[str] = mapped_column(String(32), default="disabled", nullable=False)
     retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_error: Mapped[str | None] = mapped_column(Text)
+    processing_profile: Mapped[str] = mapped_column(
+        String(32), default="copy", server_default="copy", nullable=False
+    )
+    input_video_codec: Mapped[str | None] = mapped_column(String(32))
+    input_audio_codec: Mapped[str | None] = mapped_column(String(32))
+    output_video_codec: Mapped[str | None] = mapped_column(String(32))
+    output_audio_codec: Mapped[str | None] = mapped_column(String(32))
+    width: Mapped[int | None] = mapped_column(Integer)
+    height: Mapped[int | None] = mapped_column(Integer)
+    frame_rate: Mapped[float | None] = mapped_column(Float)
+    bitrate_bps: Mapped[int | None] = mapped_column(BigInteger)
+    gop_seconds: Mapped[float | None] = mapped_column(Float)
+    av_offset_ms: Mapped[int | None] = mapped_column(Integer)
+    hls_ready: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    recent_log: Mapped[str | None] = mapped_column(Text)
     last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

@@ -14,12 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from iptv_api.dependencies import session_factory as default_session_factory
 from iptv_api.models import CurrentPublishedVersion, PublishedVersion, StreamRuntime
 from iptv_api.security import MASK, decrypt_source_secret
+from iptv_api.services.bounded_log import BoundedLineBuffer
 from iptv_api.services.mediamtx import MediaMtxClient
 from iptv_api.services.source_input import (
     SourceType,
     published_multicast_source_url,
     published_source_mode,
 )
+from iptv_api.services.stream_profile import ProcessingProfile
 
 
 StreamState = Literal["disabled", "starting", "running", "reconnecting", "error"]
@@ -41,10 +43,34 @@ class StreamSpec:
     source_username: str | None
     source_password: str | None
     output_path: str
+    processing_profile: ProcessingProfile = "copy"
+
+
+@dataclass(frozen=True)
+class StreamHealthUpdate:
+    processing_profile: ProcessingProfile | None = None
+    input_video_codec: str | None = None
+    input_audio_codec: str | None = None
+    output_video_codec: str | None = None
+    output_audio_codec: str | None = None
+    width: int | None = None
+    height: int | None = None
+    frame_rate: float | None = None
+    bitrate_bps: int | None = None
+    gop_seconds: float | None = None
+    av_offset_ms: int | None = None
+    hls_ready: bool | None = None
+    recent_log: str | None = None
+    return_code: int | None = None
+
+
+class ProcessStderr(Protocol):
+    async def readline(self) -> bytes: ...
 
 
 class ManagedProcess(Protocol):
     returncode: int | None
+    stderr: ProcessStderr | None
 
     async def wait(self) -> int: ...
 
@@ -60,6 +86,8 @@ class RuntimeStore(Protocol):
         state: StreamState,
         retry_count: int,
         last_error: str | None = None,
+        *,
+        health: StreamHealthUpdate | None = None,
     ) -> None: ...
 
 
@@ -76,6 +104,8 @@ class DatabaseRuntimeStore:
         state: StreamState,
         retry_count: int,
         last_error: str | None = None,
+        *,
+        health: StreamHealthUpdate | None = None,
     ) -> None:
         async with self._session_factory() as session:
             runtime = await session.scalar(
@@ -87,6 +117,27 @@ class DatabaseRuntimeStore:
             runtime.state = state
             runtime.retry_count = retry_count
             runtime.last_error = last_error
+            if health is not None:
+                for field_name in (
+                    "processing_profile",
+                    "input_video_codec",
+                    "input_audio_codec",
+                    "output_video_codec",
+                    "output_audio_codec",
+                    "width",
+                    "height",
+                    "frame_rate",
+                    "bitrate_bps",
+                    "gop_seconds",
+                    "av_offset_ms",
+                    "hls_ready",
+                    "recent_log",
+                ):
+                    value = getattr(health, field_name)
+                    if value is not None:
+                        setattr(runtime, field_name, value)
+                if health.return_code is not None:
+                    runtime.recent_log = health.recent_log
             now = datetime.now(UTC)
             if state == "running":
                 runtime.last_started_at = now
@@ -100,6 +151,8 @@ class _Worker:
     task: asyncio.Task[None]
     stopping: asyncio.Event
     process: ManagedProcess | None = None
+    stderr_task: asyncio.Task[None] | None = None
+    log_buffer: BoundedLineBuffer | None = None
 
 
 def retry_delay(retry_index: int) -> int:
@@ -113,7 +166,7 @@ async def _spawn_ffmpeg(*command: str) -> ManagedProcess:
         await asyncio.create_subprocess_exec(
             *command,
             stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
         ),
     )
 
@@ -292,9 +345,20 @@ class StreamManager:
         persist_runtime: bool,
     ) -> None:
         retry_count = 0
+        last_health: StreamHealthUpdate | None = None
         try:
             while not stopping.is_set():
-                await self._update(spec.channel_id, "starting", retry_count, None, persist_runtime)
+                await self._update(
+                    spec.channel_id,
+                    "starting",
+                    retry_count,
+                    None,
+                    persist_runtime,
+                    health=StreamHealthUpdate(
+                        processing_profile=spec.processing_profile,
+                        hls_ready=False,
+                    ),
+                )
                 try:
                     process = await self._process_factory(
                         *self.build_command(spec, output_path)
@@ -319,8 +383,31 @@ class StreamManager:
                     await process.wait()
                     return
                 worker.process = process
-                await self._update(spec.channel_id, "running", retry_count, None, persist_runtime)
+                worker.log_buffer = BoundedLineBuffer()
+                worker.stderr_task = asyncio.create_task(
+                    _drain_stderr(process.stderr, worker.log_buffer),
+                    name=f"ffmpeg-stderr-{spec.slug}-{key}",
+                )
+                await self._update(
+                    spec.channel_id,
+                    "running",
+                    retry_count,
+                    None,
+                    persist_runtime,
+                    health=StreamHealthUpdate(
+                        processing_profile=spec.processing_profile
+                    ),
+                )
                 return_code = await process.wait()
+                await self._finish_stderr(worker, cancel=False)
+                recent_log = (
+                    worker.log_buffer.text() if worker.log_buffer is not None else ""
+                )
+                last_health = StreamHealthUpdate(
+                    processing_profile=spec.processing_profile,
+                    recent_log=recent_log or None,
+                    return_code=return_code,
+                )
                 worker.process = None
                 if stopping.is_set():
                     break
@@ -331,6 +418,7 @@ class StreamManager:
                     retry_count,
                     f"FFmpeg 进程退出，状态码 {return_code}",
                     persist_runtime,
+                    health=last_health,
                 )
                 await self._sleep(retry_delay(retry_count - 1))
         except asyncio.CancelledError:
@@ -338,23 +426,41 @@ class StreamManager:
         finally:
             if persist_runtime and stopping.is_set():
                 await self._update(
-                    spec.channel_id, "disabled", retry_count, None, persist_runtime
+                    spec.channel_id,
+                    "disabled",
+                    retry_count,
+                    None,
+                    persist_runtime,
+                    health=last_health,
                 )
 
     async def _stop_process(self, worker: _Worker) -> None:
         process = worker.process
-        if process is None or process.returncode is not None:
+        if process is None:
+            await self._finish_stderr(worker, cancel=True)
             return
-        process.terminate()
-        try:
-            await asyncio.wait_for(
-                asyncio.shield(process.wait()), self._terminate_timeout_seconds
-            )
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-        finally:
-            worker.process = None
+        if process.returncode is None:
+            process.terminate()
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(process.wait()), self._terminate_timeout_seconds
+                )
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+        await self._finish_stderr(worker, cancel=True)
+        worker.process = None
+
+    @staticmethod
+    async def _finish_stderr(worker: _Worker, *, cancel: bool) -> None:
+        task = worker.stderr_task
+        if task is None:
+            return
+        if cancel and not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        if worker.stderr_task is task:
+            worker.stderr_task = None
 
     async def _update(
         self,
@@ -363,11 +469,17 @@ class StreamManager:
         retry_count: int,
         last_error: str | None,
         persist_runtime: bool,
+        *,
+        health: StreamHealthUpdate | None = None,
     ) -> None:
         if persist_runtime:
             try:
                 await self._runtime_store.update(
-                    channel_id, state, retry_count, last_error
+                    channel_id,
+                    state,
+                    retry_count,
+                    last_error,
+                    health=health,
                 )
             except Exception:
                 logger.exception(
@@ -491,6 +603,18 @@ def _source_url(payload: Mapping[str, object]) -> str:
 
 def _safe_start_error(exc: Exception) -> str:
     return f"FFmpeg 启动失败（{type(exc).__name__}）"
+
+
+async def _drain_stderr(
+    stderr: ProcessStderr | None, buffer: BoundedLineBuffer
+) -> None:
+    if stderr is None:
+        return
+    while True:
+        line = await stderr.readline()
+        if not line:
+            return
+        buffer.append(line.decode("utf-8", errors="replace"))
 
 
 def _url_with_credentials(

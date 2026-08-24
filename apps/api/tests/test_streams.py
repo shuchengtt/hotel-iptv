@@ -14,6 +14,7 @@ from iptv_api.models import (
 from iptv_api.security import encrypt_source_secret
 from iptv_api.services.streams import (
     DatabaseRuntimeStore,
+    StreamHealthUpdate,
     StreamManager,
     StreamSpec,
     load_current_stream_specs,
@@ -25,23 +26,58 @@ class FakeRuntimeStore:
     def __init__(self) -> None:
         self.updates: list[dict] = []
 
-    async def update(self, channel_id, state, retry_count, last_error=None) -> None:
+    async def update(
+        self, channel_id, state, retry_count, last_error=None, *, health=None
+    ) -> None:
         self.updates.append(
             {
                 "channel_id": channel_id,
                 "state": state,
                 "retry_count": retry_count,
                 "last_error": last_error,
+                "health": health,
             }
         )
 
 
+class FakeStderr:
+    def __init__(self, lines: list[bytes] | None = None) -> None:
+        self.lines = list(lines or [])
+
+    async def readline(self) -> bytes:
+        await asyncio.sleep(0)
+        return self.lines.pop(0) if self.lines else b""
+
+
+class BlockingStderr:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.cancelled = False
+
+    async def readline(self) -> bytes:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        raise AssertionError("unreachable")
+
+
 class FakeProcess:
-    def __init__(self, *, return_code: int | None = None, stop_on_terminate: bool = True):
+    def __init__(
+        self,
+        *,
+        return_code: int | None = None,
+        stop_on_terminate: bool = True,
+        stderr_lines: list[bytes] | None = None,
+        stderr: FakeStderr | BlockingStderr | None = None,
+    ):
         self.returncode = return_code
         self.stop_on_terminate = stop_on_terminate
         self.terminated = False
         self.killed = False
+        self.stderr = stderr or FakeStderr(stderr_lines)
         self._finished = asyncio.Event()
         if return_code is not None:
             self._finished.set()
@@ -106,6 +142,10 @@ def stream_spec() -> StreamSpec:
         source_password=None,
         output_path="/live/cctv1",
     )
+
+
+def test_stream_spec_defaults_historical_snapshots_to_copy(stream_spec) -> None:
+    assert stream_spec.processing_profile == "copy"
 
 
 @pytest.fixture
@@ -285,6 +325,50 @@ async def test_child_exit_reconnects_without_creating_two_live_children(
 
 
 @pytest.mark.asyncio
+async def test_ffmpeg_stderr_is_drained_and_latest_safe_excerpt_is_persisted(
+    stream_spec,
+) -> None:
+    secret_line = (
+        b"open rtsp://viewer:password@source.example/live?token=query-secret\n"
+    )
+    noisy_lines = [f"warning {index}\n".encode() for index in range(150)]
+    first = FakeProcess(
+        return_code=7,
+        stderr_lines=[*noisy_lines, secret_line],
+    )
+    second = FakeProcess()
+    factory = FakeProcessFactory([first, second])
+    store = FakeRuntimeStore()
+
+    async def immediate_sleep(_: float) -> None:
+        return None
+
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        process_factory=factory,
+        sleep=immediate_sleep,
+    )
+
+    await manager.activate(stream_spec)
+    await _eventually(lambda: len(factory.commands) == 2, attempts=400)
+    reconnect = next(item for item in store.updates if item["state"] == "reconnecting")
+    health = reconnect["health"]
+
+    assert health is not None
+    assert health.recent_log is not None
+    assert "warning 149" in health.recent_log
+    assert "warning 0" not in health.recent_log
+    assert "viewer" not in health.recent_log
+    assert "password" not in health.recent_log
+    assert "query-secret" not in health.recent_log
+    assert health.return_code == 7
+    assert len(health.recent_log.encode("utf-8")) <= 16_384
+
+    await asyncio.wait_for(manager.shutdown(), timeout=0.2)
+
+
+@pytest.mark.asyncio
 async def test_same_job_can_run_one_candidate_per_channel(stream_spec) -> None:
     job_id = uuid4()
     second_spec = replace(stream_spec, channel_id=uuid4(), slug="cctv2")
@@ -378,14 +462,45 @@ async def test_concurrent_replacement_for_same_worker_key_leaves_one_child(
 
 
 @pytest.mark.asyncio
+async def test_replacement_and_shutdown_join_blocked_stderr_tasks(stream_spec) -> None:
+    first_stderr = BlockingStderr()
+    second_stderr = BlockingStderr()
+    first_process = FakeProcess(stderr=first_stderr)
+    second_process = FakeProcess(stderr=second_stderr)
+    factory = FakeProcessFactory([first_process, second_process])
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=FakeRuntimeStore(),
+        process_factory=factory,
+    )
+
+    await manager.activate(stream_spec)
+    await asyncio.wait_for(first_stderr.started.wait(), timeout=0.1)
+
+    await manager.activate(stream_spec)
+    await asyncio.wait_for(second_stderr.started.wait(), timeout=0.1)
+
+    assert first_stderr.cancelled is True
+    assert first_process.terminated is True
+    assert second_process.returncode is None
+
+    await manager.shutdown()
+
+    assert second_stderr.cancelled is True
+    assert second_process.terminated is True
+
+
+@pytest.mark.asyncio
 async def test_runtime_store_failure_does_not_stop_reconnection_or_orphan_child(
     stream_spec,
 ) -> None:
     class FailingRuntimeStore(FakeRuntimeStore):
         async def update(
-            self, channel_id, state, retry_count, last_error=None
+            self, channel_id, state, retry_count, last_error=None, *, health=None
         ) -> None:
-            await super().update(channel_id, state, retry_count, last_error)
+            await super().update(
+                channel_id, state, retry_count, last_error, health=health
+            )
             if state in {"running", "reconnecting"}:
                 raise RuntimeError("database unavailable")
 
@@ -492,7 +607,29 @@ async def test_database_runtime_store_persists_state(db_session) -> None:
     await db_session.commit()
     store = DatabaseRuntimeStore()
 
-    await store.update(channel_id, "reconnecting", 3, "upstream exited with code 7")
+    health = StreamHealthUpdate(
+        processing_profile="audio_transcode",
+        input_video_codec="h264",
+        input_audio_codec="mp2",
+        output_video_codec="h264",
+        output_audio_codec="aac",
+        width=1920,
+        height=1080,
+        frame_rate=25.0,
+        bitrate_bps=4_000_000,
+        gop_seconds=2.0,
+        av_offset_ms=40,
+        hls_ready=True,
+        recent_log="safe warning",
+        return_code=7,
+    )
+    await store.update(
+        channel_id,
+        "reconnecting",
+        3,
+        "upstream exited with code 7",
+        health=health,
+    )
 
     db_session.expire_all()
     runtime = await db_session.scalar(
@@ -502,6 +639,33 @@ async def test_database_runtime_store_persists_state(db_session) -> None:
     assert runtime.state == "reconnecting"
     assert runtime.retry_count == 3
     assert runtime.last_error == "upstream exited with code 7"
+    assert runtime.processing_profile == "audio_transcode"
+    assert runtime.input_video_codec == "h264"
+    assert runtime.input_audio_codec == "mp2"
+    assert runtime.output_video_codec == "h264"
+    assert runtime.output_audio_codec == "aac"
+    assert runtime.width == 1920
+    assert runtime.height == 1080
+    assert runtime.frame_rate == 25.0
+    assert runtime.bitrate_bps == 4_000_000
+    assert runtime.gop_seconds == 2.0
+    assert runtime.av_offset_ms == 40
+    assert runtime.hls_ready is True
+    assert runtime.recent_log == "safe warning"
+
+    await store.update(
+        channel_id,
+        "reconnecting",
+        4,
+        "upstream exited with code 8",
+        health=StreamHealthUpdate(recent_log=None, return_code=8),
+    )
+    db_session.expire_all()
+    runtime = await db_session.scalar(
+        select(StreamRuntime).where(StreamRuntime.channel_id == channel_id)
+    )
+    assert runtime is not None
+    assert runtime.recent_log is None
 
     await db_session.delete(runtime)
     await db_session.commit()
