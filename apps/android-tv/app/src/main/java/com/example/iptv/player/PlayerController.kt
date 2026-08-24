@@ -1,18 +1,26 @@
 package com.example.iptv.player
 
 import android.content.Context
+import android.net.TrafficStats
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import com.example.iptv.domain.Channel
+import java.time.Instant
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -32,6 +40,24 @@ data class LiveTvState(
     val overlayVisible: Boolean = true,
 )
 
+sealed interface PlaybackEngineEvent {
+    data object Buffering : PlaybackEngineEvent
+    data object Ready : PlaybackEngineEvent
+    data object FirstFrame : PlaybackEngineEvent
+    data class VideoDecoderInitialized(val name: String) : PlaybackEngineEvent
+    data class AudioDecoderInitialized(val name: String) : PlaybackEngineEvent
+    data class VideoFormat(
+        val codec: String?,
+        val width: Int?,
+        val height: Int?,
+        val frameRate: Float?,
+    ) : PlaybackEngineEvent
+
+    data class AudioFormat(val codec: String?) : PlaybackEngineEvent
+    data class DroppedFrames(val count: Int) : PlaybackEngineEvent
+    data object AudioUnderrun : PlaybackEngineEvent
+}
+
 interface PlaybackEngine {
     val player: Player?
 
@@ -47,6 +73,7 @@ interface PlaybackEngine {
     interface Listener {
         fun onPlaying(generation: Long)
         fun onError(generation: Long, failure: PlaybackFailure)
+        fun onPlaybackEvent(generation: Long, event: PlaybackEngineEvent) = Unit
     }
 }
 
@@ -83,6 +110,7 @@ private class Media3PlaybackEngine(
         .build()
     override val player: Player = exoPlayer
     private var playerListener: Player.Listener? = null
+    private var analyticsListener: AnalyticsListener? = null
 
     override fun replace(
         target: PlaybackTarget,
@@ -91,9 +119,16 @@ private class Media3PlaybackEngine(
     ) {
         require(target.protocol == protocol) { "播放器协议与播放地址不匹配" }
         playerListener?.let(exoPlayer::removeListener)
+        analyticsListener?.let(exoPlayer::removeAnalyticsListener)
         val wrapped = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) listener.onPlaying(generation)
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> listener.onPlaybackEvent(generation, PlaybackEngineEvent.Buffering)
+                    Player.STATE_READY -> {
+                        listener.onPlaybackEvent(generation, PlaybackEngineEvent.Ready)
+                        listener.onPlaying(generation)
+                    }
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -106,8 +141,84 @@ private class Media3PlaybackEngine(
                 )
             }
         }
+        val analytics = object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                listener.onPlaybackEvent(
+                    generation,
+                    PlaybackEngineEvent.VideoDecoderInitialized(decoderName),
+                )
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                listener.onPlaybackEvent(
+                    generation,
+                    PlaybackEngineEvent.AudioDecoderInitialized(decoderName),
+                )
+            }
+
+            override fun onVideoInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?,
+            ) {
+                listener.onPlaybackEvent(
+                    generation,
+                    PlaybackEngineEvent.VideoFormat(
+                        codec = format.sampleMimeType,
+                        width = format.width.takeUnless { it == Format.NO_VALUE },
+                        height = format.height.takeUnless { it == Format.NO_VALUE },
+                        frameRate = format.frameRate.takeUnless { it == Format.NO_VALUE.toFloat() },
+                    ),
+                )
+            }
+
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?,
+            ) {
+                listener.onPlaybackEvent(generation, PlaybackEngineEvent.AudioFormat(format.sampleMimeType))
+            }
+
+            override fun onRenderedFirstFrame(
+                eventTime: AnalyticsListener.EventTime,
+                output: Any,
+                renderTimeMs: Long,
+            ) {
+                listener.onPlaybackEvent(generation, PlaybackEngineEvent.FirstFrame)
+            }
+
+            override fun onDroppedVideoFrames(
+                eventTime: AnalyticsListener.EventTime,
+                droppedFrames: Int,
+                elapsedMs: Long,
+            ) {
+                listener.onPlaybackEvent(generation, PlaybackEngineEvent.DroppedFrames(droppedFrames))
+            }
+
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long,
+            ) {
+                listener.onPlaybackEvent(generation, PlaybackEngineEvent.AudioUnderrun)
+            }
+        }
         playerListener = wrapped
+        analyticsListener = analytics
         exoPlayer.addListener(wrapped)
+        exoPlayer.addAnalyticsListener(analytics)
         exoPlayer.setMediaSource(createMediaSource(target))
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
@@ -119,7 +230,9 @@ private class Media3PlaybackEngine(
 
     override fun release() {
         playerListener?.let(exoPlayer::removeListener)
+        analyticsListener?.let(exoPlayer::removeAnalyticsListener)
         playerListener = null
+        analyticsListener = null
         exoPlayer.release()
     }
 
@@ -168,6 +281,11 @@ class PlayerController(
     private val engineFactory: PlaybackEngineFactory,
     private val scope: CoroutineScope,
     startChannelId: String? = null,
+    private val diagnosticSink: PlaybackDiagnosticSink = PlaybackDiagnosticSink.NONE,
+    private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
+    private val receivedBytes: () -> Long = { TrafficStats.getUidRxBytes(Process.myUid()) },
+    private val capturedAt: () -> String = { Instant.now().toString() },
+    private val device: DiagnosticDevice = DiagnosticDevice.current(),
 ) {
     val channels: List<Channel> = channels.sortedWith(compareBy<Channel> { it.sortOrder }.thenBy { it.number })
     private var index = this.channels.indexOfFirst { it.id == startChannelId }.takeIf { it >= 0 } ?: 0
@@ -184,6 +302,17 @@ class PlayerController(
     private var numericCommit: Job? = null
     private var overlayHide: Job? = null
     private var switchCommit: Job? = null
+    private var diagnosticSample: Job? = null
+    private val metricsTracker = PlaybackMetricsTracker()
+    private var diagnosticContext: DiagnosticContext? = null
+    private var videoDecoder: String? = null
+    private var videoCodec: String? = null
+    private var videoWidth: Int? = null
+    private var videoHeight: Int? = null
+    private var videoFrameRate: Float? = null
+    private var audioCodec: String? = null
+    private var audioDecoder: String? = null
+    private var firstFrameEmitted = false
 
     init {
         startTarget(LivePlaybackPolicy.initial(this.channels[index]), nextGeneration())
@@ -227,6 +356,7 @@ class PlayerController(
     fun retry() {
         if (released) return
         switchCommit?.cancel()
+        finishDiagnostics()
         policy = LivePlaybackPolicy(channels[index])
         setConnectingState(channels[index])
         startTarget(LivePlaybackPolicy.initial(channels[index]), nextGeneration())
@@ -234,6 +364,7 @@ class PlayerController(
 
     fun release() {
         if (released) return
+        finishDiagnostics()
         released = true
         generation += 1
         numericCommit?.cancel()
@@ -247,6 +378,7 @@ class PlayerController(
 
     private fun switchTo(newIndex: Int) {
         if (released) return
+        finishDiagnostics()
         index = newIndex
         policy = LivePlaybackPolicy(channels[index])
         setConnectingState(channels[index])
@@ -276,6 +408,7 @@ class PlayerController(
         } else {
             requireNotNull(activeEngine)
         }
+        beginDiagnostics(target, targetGeneration)
         engine.replace(target, targetGeneration, listenerFor(target))
     }
 
@@ -290,16 +423,148 @@ class PlayerController(
         override fun onError(generation: Long, failure: PlaybackFailure) {
             if (!isCurrent(generation, target)) return
             Log.d("IptvPlayer", "error: ${target.channelId} protocol=${target.protocol} -> ${failure.message}")
+            emitDiagnostic("player_error")
             when (policy.onFailure(target.protocol, failure.decoderFailure)) {
-                PlaybackAction.RetryHls -> policy.hlsTarget()?.let { startTarget(it, nextGeneration()) }
+                PlaybackAction.RetryHls -> policy.hlsTarget()?.let {
+                    finishDiagnostics()
+                    startTarget(it, nextGeneration())
+                }
                     ?: showError(failure.message)
 
-                PlaybackAction.FallbackRtsp -> policy.rtspTarget()?.let { startTarget(it, nextGeneration()) }
+                PlaybackAction.FallbackRtsp -> policy.rtspTarget()?.let {
+                    finishDiagnostics()
+                    startTarget(it, nextGeneration())
+                }
                     ?: showError(failure.message)
 
-                PlaybackAction.Stop -> showError(failure.message)
+                PlaybackAction.Stop -> {
+                    showError(failure.message)
+                    finishDiagnostics()
+                }
             }
         }
+
+        override fun onPlaybackEvent(generation: Long, event: PlaybackEngineEvent) {
+            if (!isCurrent(generation, target)) return
+            when (event) {
+                PlaybackEngineEvent.Buffering -> if (metricsTracker.onBuffering(nowMillis())) {
+                    emitDiagnostic("buffering_start")
+                }
+
+                PlaybackEngineEvent.Ready -> if (metricsTracker.onReady(nowMillis())) {
+                    emitDiagnostic("buffering_end")
+                }
+
+                PlaybackEngineEvent.FirstFrame -> if (!firstFrameEmitted) {
+                    firstFrameEmitted = true
+                    metricsTracker.onFirstFrame(nowMillis())
+                    emitDiagnostic("first_frame")
+                }
+
+                is PlaybackEngineEvent.VideoDecoderInitialized -> {
+                    videoDecoder = event.name
+                    emitDiagnostic("decoder_initialized")
+                }
+
+                is PlaybackEngineEvent.AudioDecoderInitialized -> {
+                    audioDecoder = event.name
+                    emitDiagnostic("decoder_initialized")
+                }
+
+                is PlaybackEngineEvent.VideoFormat -> {
+                    videoCodec = event.codec
+                    videoWidth = event.width
+                    videoHeight = event.height
+                    videoFrameRate = event.frameRate
+                }
+
+                is PlaybackEngineEvent.AudioFormat -> audioCodec = event.codec
+                is PlaybackEngineEvent.DroppedFrames -> {
+                    metricsTracker.addDroppedFrames(event.count)
+                    emitDiagnostic("dropped_frames")
+                }
+
+                PlaybackEngineEvent.AudioUnderrun -> {
+                    metricsTracker.onAudioUnderrun()
+                    emitDiagnostic("audio_underrun")
+                }
+            }
+        }
+    }
+
+    private fun beginDiagnostics(target: PlaybackTarget, targetGeneration: Long) {
+        val channel = channels[index]
+        diagnosticContext = DiagnosticContext(
+            sessionId = UUID.randomUUID().toString(),
+            channel = channel,
+            target = target,
+            generation = targetGeneration,
+            fallbackState = if (target.protocol == LiveProtocol.RTSP && policy.hlsTarget() != null) {
+                "rtsp_fallback"
+            } else {
+                "primary"
+            },
+        )
+        metricsTracker.start(nowMillis(), receivedBytes())
+        videoDecoder = null
+        videoCodec = null
+        videoWidth = null
+        videoHeight = null
+        videoFrameRate = null
+        audioCodec = null
+        audioDecoder = null
+        firstFrameEmitted = false
+        emitDiagnostic("start")
+        diagnosticSample?.cancel()
+        if (diagnosticSink !== PlaybackDiagnosticSink.NONE) {
+            diagnosticSample = scope.launch {
+                while (true) {
+                    delay(DIAGNOSTIC_SAMPLE_MILLIS)
+                    emitDiagnostic("sample")
+                }
+            }
+        }
+    }
+
+    private fun finishDiagnostics() {
+        if (diagnosticContext?.generation == generation) emitDiagnostic("stop")
+        diagnosticSample?.cancel()
+        diagnosticSample = null
+        diagnosticContext = null
+    }
+
+    private fun emitDiagnostic(event: String) {
+        val context = diagnosticContext ?: return
+        if (released || context.generation != generation) return
+        val bufferedDuration = activeEngine?.player?.totalBufferedDuration ?: 0
+        diagnosticSink.submit(
+            PlaybackDiagnostic(
+                sessionId = context.sessionId,
+                event = event,
+                capturedAt = capturedAt(),
+                channel = DiagnosticChannel(context.channel.id, context.channel.number, context.channel.name),
+                device = device,
+                video = DiagnosticVideo(
+                    decoderName = videoDecoder,
+                    decoderKind = classifyDecoder(videoDecoder),
+                    codec = videoCodec,
+                    width = videoWidth,
+                    height = videoHeight,
+                    frameRate = videoFrameRate,
+                ),
+                metrics = metricsTracker.snapshot(
+                    receivedBytes = receivedBytes(),
+                    bufferedDurationMs = bufferedDuration,
+                    nowMs = nowMillis(),
+                ).toDiagnostic(),
+                protocol = context.target.protocol.name.lowercase(),
+                mediaPath = PlaybackDiagnostic.sanitizeMediaPath(context.target.url),
+                fallbackState = context.fallbackState,
+                generation = context.generation,
+                audioCodec = audioCodec,
+                audioDecoder = audioDecoder,
+            ),
+        )
     }
 
     private fun isCurrent(callbackGeneration: Long, target: PlaybackTarget): Boolean =
@@ -341,5 +606,14 @@ class PlayerController(
         const val NUMERIC_COMMIT_MILLIS = 2_000L
         const val SWITCH_COALESCE_MILLIS = 120L
         private const val OVERLAY_MILLIS = 3_000L
+        private const val DIAGNOSTIC_SAMPLE_MILLIS = 30_000L
     }
+
+    private data class DiagnosticContext(
+        val sessionId: String,
+        val channel: Channel,
+        val target: PlaybackTarget,
+        val generation: Long,
+        val fallbackState: String,
+    )
 }

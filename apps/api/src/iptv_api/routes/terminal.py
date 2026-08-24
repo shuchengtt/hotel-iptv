@@ -146,6 +146,21 @@ class PlaybackDiagnosticRequest(BaseModel):
     device: DiagnosticDevice
     video: DiagnosticVideo
     metrics: DiagnosticMetrics
+    protocol: Literal["hls", "rtsp"] | None = None
+    media_path: str | None = Field(default=None, min_length=1, max_length=1024)
+    fallback_state: Literal["primary", "rtsp_fallback"] | None = None
+    generation: int | None = Field(default=None, ge=1)
+    audio_codec: str | None = Field(default=None, max_length=128)
+    audio_decoder: str | None = Field(default=None, max_length=255)
+
+    @field_validator("media_path")
+    @classmethod
+    def validate_media_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.startswith("/") or "?" in value or "#" in value:
+            raise ValueError("media_path must be a sanitized absolute path")
+        return value
 
 
 def diagnostic_level(event: str) -> str:

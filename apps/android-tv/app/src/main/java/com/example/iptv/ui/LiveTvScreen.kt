@@ -36,6 +36,7 @@ import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Button
 import androidx.tv.material3.Text
 import com.example.iptv.domain.Channel
+import com.example.iptv.IptvApplication
 import com.example.iptv.player.Media3PlaybackEngineFactory
 import com.example.iptv.player.PlaybackStatus
 import com.example.iptv.player.PlayerController
@@ -51,11 +52,17 @@ fun LiveTvScreen(
         return
     }
     val context = LocalContext.current
+    val application = context.applicationContext as IptvApplication
     val scope = rememberCoroutineScope()
     val keyFocus = remember { FocusRequester() }
     val actionFocus = remember { FocusRequester() }
     val controller = remember(channels) {
-        PlayerController(channels, Media3PlaybackEngineFactory(context), scope)
+        PlayerController(
+            channels = channels,
+            engineFactory = Media3PlaybackEngineFactory(context),
+            scope = scope,
+            diagnosticSink = application.playbackDiagnostics,
+        )
     }
     val state by controller.state.collectAsStateWithLifecycle()
     val activePlayer by controller.activePlayer.collectAsStateWithLifecycle()

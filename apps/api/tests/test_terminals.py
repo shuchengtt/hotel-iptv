@@ -697,6 +697,12 @@ async def test_playback_diagnostic_is_validated_and_persisted(
                 "received_bytes": 16777216,
                 "buffered_duration_ms": 950,
             },
+            "protocol": "hls",
+            "media_path": "/live-hls/live/cctv3/index.m3u8",
+            "fallback_state": "primary",
+            "generation": 4,
+            "audio_codec": "audio/mp4a-latm",
+            "audio_decoder": "c2.android.aac.decoder",
         },
     )
 
@@ -712,6 +718,9 @@ async def test_playback_diagnostic_is_validated_and_persisted(
     assert row.details["channel"]["id"] == str(channel_id)
     assert row.details["video"]["decoder_name"] == "OMX.vendor.h264.decoder"
     assert row.details["metrics"]["dropped_frames"] == 48
+    assert row.details["protocol"] == "hls"
+    assert row.details["media_path"] == "/live-hls/live/cctv3/index.m3u8"
+    assert row.details["generation"] == 4
 
 
 @pytest.mark.asyncio

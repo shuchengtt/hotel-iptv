@@ -81,6 +81,54 @@ class PlayerControllerTest {
     }
 
     @Test
+    fun `stale analytics cannot upload diagnostics for the obsolete generation`() = runTest {
+        val factory = FakeEngineFactory()
+        val diagnostics = RecordingDiagnosticSink()
+        val controller = PlayerController(
+            channels = channels(),
+            engineFactory = factory,
+            scope = this,
+            diagnosticSink = diagnostics,
+            nowMillis = { 1_000L },
+            receivedBytes = { 10_000L },
+        )
+        val stale = factory.latest()
+
+        controller.channelUp()
+        stale.listener.onPlaybackEvent(stale.generation, PlaybackEngineEvent.FirstFrame)
+
+        assertFalse(diagnostics.values.any { it.event == "first_frame" })
+        assertTrue(diagnostics.values.all { it.channel.id == "c1" })
+        controller.release()
+    }
+
+    @Test
+    fun `first frame diagnostic identifies HLS path without query data`() = runTest {
+        val factory = FakeEngineFactory()
+        val diagnostics = RecordingDiagnosticSink()
+        val channel = channel(1, "c1").copy(
+            hlsUrl = "http://hotel/live-hls/live/cctv1/index.m3u8?token=secret",
+        )
+        val controller = PlayerController(
+            channels = listOf(channel),
+            engineFactory = factory,
+            scope = this,
+            diagnosticSink = diagnostics,
+            nowMillis = { 2_500L },
+            receivedBytes = { 20_000L },
+        )
+
+        factory.latest().listener.onPlaybackEvent(factory.latest().generation, PlaybackEngineEvent.FirstFrame)
+
+        val diagnostic = diagnostics.values.last()
+        assertEquals("first_frame", diagnostic.event)
+        assertEquals("hls", diagnostic.protocol)
+        assertEquals("/live-hls/live/cctv1/index.m3u8", diagnostic.mediaPath)
+        assertFalse(diagnostic.mediaPath.contains("secret"))
+        controller.release()
+    }
+
+    @Test
     fun `bounded HLS retry falls back once and manual retry returns to HLS`() = runTest {
         val factory = FakeEngineFactory()
         val controller = PlayerController(channels(), factory, this)
@@ -173,6 +221,14 @@ private data class TargetCall(
 ) {
     fun fail(decoderFailure: Boolean = false) {
         listener.onError(generation, PlaybackFailure("lost", decoderFailure))
+    }
+}
+
+private class RecordingDiagnosticSink : PlaybackDiagnosticSink {
+    val values = mutableListOf<PlaybackDiagnostic>()
+
+    override fun submit(diagnostic: PlaybackDiagnostic) {
+        values += diagnostic
     }
 }
 

@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net.URI
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+import com.example.iptv.player.PlaybackDiagnostic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
@@ -176,6 +177,21 @@ class HttpTerminalApi(
             parseCatchupResponse(response) { payload ->
                 json.decodeFromString<CatchupManifestPayload>(payload).toDomain()
             }
+        }
+    }
+
+    suspend fun reportPlaybackDiagnostic(
+        serverUrl: String,
+        credentials: TerminalCredentials,
+        diagnostic: PlaybackDiagnostic,
+    ): Unit = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(diagnostic).toRequestBody(JSON_MEDIA_TYPE)
+        execute(
+            authorizedRequest(serverUrl, credentials, "/api/v1/terminal/playback-diagnostics")
+                .post(body)
+                .build(),
+        ).use { response ->
+            if (!response.isSuccessful) throw IOException("上报播放诊断失败（${response.code}）")
         }
     }
 
