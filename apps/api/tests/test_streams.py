@@ -161,7 +161,8 @@ def test_command_remuxes_without_reencoding_to_internal_rtmp(
 ) -> None:
     command = stream_manager.build_command(stream_spec, "/live/cctv1")
 
-    assert command[command.index("-c") + 1] == "copy"
+    assert command[command.index("-c:v") + 1] == "copy"
+    assert command[command.index("-c:a") + 1] == "copy"
     assert command[command.index("-fflags") + 1] == "+genpts+discardcorrupt"
     assert "libx264" not in command
     assert "aac" not in command
@@ -183,7 +184,7 @@ def test_command_supports_each_input_type(
         replace(stream_spec, source_type=source_type), "/live/cctv1"
     )
 
-    assert command[command.index("-c") + 1] == "copy"
+    assert command[command.index("-c:v") + 1] == "copy"
     assert command[-1] == "rtmp://mediamtx:1935/live/cctv1"
 
 
@@ -206,10 +207,67 @@ def test_command_remuxes_udp_multicast_without_unicast_options(
     command = stream_manager.build_command(multicast_spec, "/live/cctv1")
 
     assert command[command.index("-i") + 1] == source_url
-    assert command[command.index("-c") + 1] == "copy"
+    assert command[command.index("-c:v") + 1] == "copy"
     assert "-rtsp_transport" not in command
     assert "-reconnect" not in command
     assert "-headers" not in command
+
+
+@pytest.mark.parametrize("profile", ["copy", "audio_transcode", "audio_resync"])
+def test_no_processing_profile_reencodes_or_overrides_video(
+    stream_manager, stream_spec, profile
+) -> None:
+    command = stream_manager.build_command(
+        replace(stream_spec, processing_profile=profile), "/live/cctv1"
+    )
+
+    assert command[command.index("-c:v") + 1] == "copy"
+    assert "libx264" not in command
+    assert "scale" not in " ".join(command)
+    assert "-r" not in command
+    assert "-b:v" not in command
+
+
+def test_audio_transcode_profile_normalizes_only_audio(
+    stream_manager, stream_spec
+) -> None:
+    command = stream_manager.build_command(
+        replace(stream_spec, processing_profile="audio_transcode"),
+        "/live/cctv1",
+    )
+
+    assert command[command.index("-c:v") + 1] == "copy"
+    assert command[command.index("-c:a") + 1] == "aac"
+    assert command[command.index("-ar") + 1] == "48000"
+    assert command[command.index("-ac") + 1] == "2"
+    assert command[command.index("-b:a") + 1] == "192k"
+    assert "-af" not in command
+
+
+def test_audio_resync_profile_normalizes_and_resamples_audio(
+    stream_manager, stream_spec
+) -> None:
+    command = stream_manager.build_command(
+        replace(stream_spec, processing_profile="audio_resync"),
+        "/live/cctv1",
+    )
+
+    assert command[command.index("-c:v") + 1] == "copy"
+    assert command[command.index("-c:a") + 1] == "aac"
+    assert command[command.index("-af") + 1] == (
+        "aresample=async=1:first_pts=0"
+    )
+    assert command[command.index("-ar") + 1] == "48000"
+    assert command[command.index("-ac") + 1] == "2"
+    assert command[command.index("-b:a") + 1] == "192k"
+
+
+def test_unknown_processing_profile_is_rejected(stream_manager, stream_spec) -> None:
+    with pytest.raises(ValueError, match="处理模式"):
+        stream_manager.build_command(
+            replace(stream_spec, processing_profile="invalid"),  # type: ignore[arg-type]
+            "/live/cctv1",
+        )
 
 
 @pytest.mark.parametrize("source_type", ["hls", "http_stream"])
@@ -702,6 +760,7 @@ async def test_load_current_stream_specs_decrypts_private_snapshot(db_session) -
                     "source_headers_encrypted": {
                         "X-Hotel": encrypt_source_secret("demo")
                     },
+                    "processing_profile": "audio_transcode",
                 }
             ]
         },
@@ -723,6 +782,7 @@ async def test_load_current_stream_specs_decrypts_private_snapshot(db_session) -
             source_username="viewer",
             source_password="password",
             output_path="/live/cctv1",
+            processing_profile="audio_transcode",
         )
     ]
 
@@ -769,6 +829,7 @@ async def test_load_current_stream_specs_accepts_legacy_plaintext_url(
 
     assert specs[0].source_url == "rtsp://legacy.example/live"
     assert specs[0].source_type == "rtsp"
+    assert specs[0].processing_profile == "copy"
 
 
 @pytest.mark.asyncio

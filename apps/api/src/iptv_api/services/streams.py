@@ -229,8 +229,9 @@ class StreamManager:
                 "0:v:0",
                 "-map",
                 "0:a:0?",
-                "-c",
+                "-c:v",
                 "copy",
+                *self._audio_output_arguments(spec.processing_profile),
                 "-fflags",
                 "+genpts+discardcorrupt",
                 "-avoid_negative_ts",
@@ -241,6 +242,30 @@ class StreamManager:
             ]
         )
         return command
+
+    @staticmethod
+    def _audio_output_arguments(
+        processing_profile: ProcessingProfile,
+    ) -> list[str]:
+        if processing_profile == "copy":
+            return ["-c:a", "copy"]
+        if processing_profile not in {"audio_transcode", "audio_resync"}:
+            raise ValueError("不支持的直播处理模式")
+        arguments = [
+            "-c:a",
+            "aac",
+            "-profile:a",
+            "aac_low",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-b:a",
+            "192k",
+        ]
+        if processing_profile == "audio_resync":
+            arguments.extend(["-af", "aresample=async=1:first_pts=0"])
+        return arguments
 
     def describe_command(self, spec: StreamSpec, output_path: str) -> str:
         redacted = self.build_command(spec, output_path)
@@ -533,6 +558,7 @@ async def load_current_stream_specs(session: AsyncSession) -> list[StreamSpec]:
                     source_username=None,
                     source_password=None,
                     output_path=_required_text(public, "media_path"),
+                    processing_profile=_processing_profile(private),
                 )
             )
             continue
@@ -560,6 +586,7 @@ async def load_current_stream_specs(session: AsyncSession) -> list[StreamSpec]:
                     else None
                 ),
                 output_path=_required_text(public, "media_path"),
+                processing_profile=_processing_profile(private),
             )
         )
     return specs
@@ -599,6 +626,13 @@ def _source_url(payload: Mapping[str, object]) -> str:
             raise ValueError("已发布直播源地址格式无效")
         return decrypt_source_secret(encrypted)
     return _required_text(payload, "source_url")
+
+
+def _processing_profile(payload: Mapping[str, object]) -> ProcessingProfile:
+    value = payload.get("processing_profile", "copy")
+    if value not in {"copy", "audio_transcode", "audio_resync"}:
+        raise ValueError("已发布直播处理模式无效")
+    return cast(ProcessingProfile, value)
 
 
 def _safe_start_error(exc: Exception) -> str:

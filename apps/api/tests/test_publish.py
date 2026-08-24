@@ -43,8 +43,18 @@ class BrokenRecordingCoordinator:
 
 
 class FakeProbe:
-    def __init__(self, *, compatible: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        compatible: bool = True,
+        processing_profile: str = "copy",
+        audio_codec: str = "aac",
+        av_offset_ms: int = 0,
+    ) -> None:
         self.compatible = compatible
+        self.processing_profile = processing_profile
+        self.audio_codec = audio_codec
+        self.av_offset_ms = av_offset_ms
         self.sources = []
 
     def probe(self, source) -> ProbeResult:
@@ -58,25 +68,27 @@ class FakeProbe:
             height=1080,
             frame_rate=25.0,
             video_bitrate_bps=3_872_000,
-            audio_codec="aac",
+            audio_codec=self.audio_codec,
             audio_sample_rate=48_000,
             audio_channels=2,
             audio_bitrate_bps=128_000,
             gop_seconds=2.0,
-            av_offset_ms=0,
+            av_offset_ms=self.av_offset_ms,
             timestamp_discontinuities=0,
             decode_errors=0,
         )
         return ProbeResult(
             video_codec="h264",
-            audio_codec="aac",
+            audio_codec=self.audio_codec,
             width=1920,
             height=1080,
             frame_rate=25.0,
             bitrate_bps=4_000_000,
             compatible=self.compatible,
             characteristics=characteristics,
-            processing_profile="copy" if self.compatible else None,
+            processing_profile=(
+                self.processing_profile if self.compatible else None
+            ),
         )
 
 
@@ -310,6 +322,33 @@ async def test_publish_switches_only_after_candidate_and_production_are_ready(
     )
     assert private["source_password_encrypted"] != "new-password"
     assert "new-secret" not in str(private)
+    assert private["processing_profile"] == "copy"
+    assert private["probe_characteristics"]["video_codec"] == "h264"
+    assert private["probe_characteristics"]["audio_codec"] == "aac"
+    assert manager.activated[0].processing_profile == "copy"
+
+
+@pytest.mark.asyncio
+async def test_publish_persists_audio_transcode_profile_in_executable_snapshot(
+    db_session, publish_state
+) -> None:
+    manager = FakeStreamManager()
+    probe = FakeProbe(
+        processing_profile="audio_transcode",
+        audio_codec="mp2",
+    )
+    service = PublishService(db_session, probe, manager, FakeWsHub())
+
+    result = await service.publish(publish_state.actor_id)
+
+    persisted = await db_session.get(PublishedVersion, result.id)
+    assert persisted is not None
+    private = persisted.private_source_payload_encrypted["channels"][0]
+    assert private["processing_profile"] == "audio_transcode"
+    assert private["probe_characteristics"]["video_codec"] == "h264"
+    assert private["probe_characteristics"]["audio_codec"] == "mp2"
+    assert manager.candidates[0][1].processing_profile == "audio_transcode"
+    assert manager.activated[0].processing_profile == "audio_transcode"
 
 
 def _vod_episode(title_id: UUID, *, number: int, enabled: bool = True) -> VodEpisode:
