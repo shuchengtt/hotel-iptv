@@ -30,6 +30,7 @@ from iptv_api.services.publish import (
     PublishService,
     get_publish_job,
 )
+from iptv_api.services.stream_profile import StreamCharacteristics
 
 
 class BrokenRecordingCoordinator:
@@ -48,6 +49,24 @@ class FakeProbe:
 
     def probe(self, source) -> ProbeResult:
         self.sources.append(source)
+        characteristics = StreamCharacteristics(
+            video_codec="h264",
+            video_profile="High",
+            video_level=41,
+            pixel_format="yuv420p",
+            width=1920,
+            height=1080,
+            frame_rate=25.0,
+            video_bitrate_bps=3_872_000,
+            audio_codec="aac",
+            audio_sample_rate=48_000,
+            audio_channels=2,
+            audio_bitrate_bps=128_000,
+            gop_seconds=2.0,
+            av_offset_ms=0,
+            timestamp_discontinuities=0,
+            decode_errors=0,
+        )
         return ProbeResult(
             video_codec="h264",
             audio_codec="aac",
@@ -56,6 +75,8 @@ class FakeProbe:
             frame_rate=25.0,
             bitrate_bps=4_000_000,
             compatible=self.compatible,
+            characteristics=characteristics,
+            processing_profile="copy" if self.compatible else None,
         )
 
 

@@ -38,12 +38,23 @@ def ffprobe_h264_aac_payload() -> dict[str, Any]:
             {
                 "codec_type": "video",
                 "codec_name": "h264",
+                "profile": "High",
+                "level": 41,
+                "pix_fmt": "yuv420p",
                 "width": 1920,
                 "height": 1080,
                 "avg_frame_rate": "30000/1001",
                 "bit_rate": "4500000",
+                "start_time": "0.040000",
             },
-            {"codec_type": "audio", "codec_name": "aac", "bit_rate": "128000"},
+            {
+                "codec_type": "audio",
+                "codec_name": "aac",
+                "sample_rate": "48000",
+                "channels": 2,
+                "bit_rate": "128000",
+                "start_time": "0.060000",
+            },
         ],
         "format": {"bit_rate": "4628000"},
     }
@@ -104,9 +115,14 @@ def test_probe_accepts_h264_aac_1080p(ffprobe_h264_aac_payload) -> None:
     assert (result.width, result.height) == (1920, 1080)
     assert result.frame_rate == pytest.approx(30000 / 1001)
     assert result.bitrate_bps == 4_628_000
+    assert result.processing_profile == "copy"
+    assert result.characteristics.video_profile == "High"
+    assert result.characteristics.video_level == 41
+    assert result.characteristics.pixel_format == "yuv420p"
+    assert result.characteristics.av_offset_ms == 20
 
 
-def test_probe_accepts_hevc_aac_within_baseline() -> None:
+def test_probe_rejects_hevc_for_phase_one_video_copy() -> None:
     result = SourceProbe().parse(
         {
             "streams": [
@@ -117,23 +133,28 @@ def test_probe_accepts_hevc_aac_within_baseline() -> None:
                     "height": 720,
                     "avg_frame_rate": "50/1",
                 },
-                {"codec_type": "audio", "codec_name": "aac"},
+                {
+                    "codec_type": "audio",
+                    "codec_name": "aac",
+                    "sample_rate": "48000",
+                    "channels": 2,
+                },
             ],
             "format": {"bit_rate": "2500000"},
         }
     )
 
-    assert result.compatible is True
+    assert result.compatible is False
     assert result.video_codec == "hevc"
     assert result.bitrate_bps == 2_500_000
+    assert result.processing_profile is None
 
 
 def test_probe_rejects_vp9_opus(ffprobe_vp9_opus_payload) -> None:
     assert SourceProbe().parse(ffprobe_vp9_opus_payload).compatible is False
 
 
-def test_probe_rejects_h264_ac3_for_remuxing() -> None:
-    """AC3 cannot pass the H.264/H.265 plus AAC remux-only gate."""
+def test_probe_selects_audio_transcode_for_h264_ac3() -> None:
     result = SourceProbe().parse(
         {
             "streams": [
@@ -145,14 +166,72 @@ def test_probe_rejects_h264_ac3_for_remuxing() -> None:
                     "avg_frame_rate": "25/1",
                     "bit_rate": "4000000",
                 },
-                {"codec_type": "audio", "codec_name": "ac3", "bit_rate": "384000"},
+                {
+                    "codec_type": "audio",
+                    "codec_name": "ac3",
+                    "sample_rate": "48000",
+                    "channels": 2,
+                    "bit_rate": "384000",
+                },
             ],
             "format": {"bit_rate": "4400000"},
         }
     )
 
-    assert result.compatible is False
+    assert result.compatible is True
     assert result.audio_codec == "ac3"
+    assert result.processing_profile == "audio_transcode"
+
+
+def test_probe_estimates_gop_and_counts_backward_packet_timestamps(
+    ffprobe_h264_aac_payload,
+) -> None:
+    result = SourceProbe().parse(
+        ffprobe_h264_aac_payload,
+        frame_payload={
+            "frames": [
+                {"key_frame": 1, "best_effort_timestamp_time": "0.0"},
+                {"key_frame": 0, "best_effort_timestamp_time": "1.0"},
+                {"key_frame": 1, "best_effort_timestamp_time": "2.0"},
+                {"key_frame": 1, "best_effort_timestamp_time": "4.1"},
+            ]
+        },
+        packet_payload={
+            "packets": [
+                {"stream_index": 0, "pts_time": "0.0", "dts_time": "0.0"},
+                {"stream_index": 0, "pts_time": "1.0", "dts_time": "1.0"},
+                {"stream_index": 0, "pts_time": "0.8", "dts_time": "0.7"},
+            ]
+        },
+        decode_errors=1,
+    )
+
+    assert result.compatible is True
+    assert result.characteristics.gop_seconds == pytest.approx(2.05)
+    assert result.characteristics.timestamp_discontinuities == 1
+    assert result.characteristics.decode_errors == 1
+
+
+def test_probe_commands_request_timing_and_keyframe_samples() -> None:
+    probe = SourceProbe()
+
+    metadata = probe.build_command("hls", "https://fixture/live/index.m3u8")
+    frames = probe.build_frame_command("hls", "https://fixture/live/index.m3u8")
+    packets = probe.build_packet_command("hls", "https://fixture/live/index.m3u8")
+
+    metadata_fields = metadata[metadata.index("-show_entries") + 1]
+    assert "profile" in metadata_fields
+    assert "level" in metadata_fields
+    assert "pix_fmt" in metadata_fields
+    assert "sample_rate" in metadata_fields
+    assert "channels" in metadata_fields
+    assert "start_time" in metadata_fields
+    assert frames[frames.index("-show_entries") + 1] == (
+        "frame=key_frame,best_effort_timestamp_time"
+    )
+    assert packets[packets.index("-show_entries") + 1] == (
+        "packet=stream_index,pts_time,dts_time"
+    )
 
 
 def test_probe_rejects_unknown_audio() -> None:
@@ -259,12 +338,12 @@ def test_probe_runs_short_strict_decode_validation(ffprobe_h264_aac_payload) -> 
     )
 
     assert result.compatible is True
-    assert len(runner.commands) == 2
-    command, timeout_seconds = runner.commands[1]
+    assert len(runner.commands) == 4
+    command, timeout_seconds = runner.commands[3]
     assert command[0] == "ffmpeg"
     assert command[command.index("-t") + 1] == "5"
     assert command[command.index("-err_detect") + 1] == "explode"
-    assert "-xerror" in command
+    assert "-xerror" not in command
     assert command[-3:] == ["-f", "null", "-"]
     assert timeout_seconds == 30
 
@@ -314,7 +393,7 @@ def test_probe_retries_one_transient_timeout(ffprobe_h264_aac_payload) -> None:
     )
 
     assert result.compatible is True
-    assert runner.calls == 3
+    assert runner.calls == 5
 
 
 def test_probe_rejects_non_object_json_root() -> None:
@@ -567,7 +646,20 @@ async def test_probe_route_uses_persisted_draft_without_mutating_it(
 
         await db_session.refresh(channel)
         assert response.status_code == 200
-        assert response.json()["compatible"] is True
+        payload = response.json()
+        assert payload["compatible"] is True
+        assert payload["processing_profile"] == "copy"
+        assert payload["video_profile"] == "High"
+        assert payload["video_level"] == 41
+        assert payload["pixel_format"] == "yuv420p"
+        assert payload["video_bitrate_bps"] == 4_500_000
+        assert payload["audio_sample_rate"] == 48_000
+        assert payload["audio_channels"] == 2
+        assert payload["audio_bitrate_bps"] == 128_000
+        assert payload["gop_seconds"] is None
+        assert payload["av_offset_ms"] == 20
+        assert payload["timestamp_discontinuities"] == 0
+        assert payload["decode_errors"] == 0
         assert "private-token" not in response.text
         assert "source-password" not in response.text
         assert "private-header" not in response.text
