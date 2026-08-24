@@ -98,6 +98,10 @@ public final class CatchupApiTest {
                 "录像已过期", false);
         assertCatchupError(422, "TIME_IN_FUTURE", "backend future",
                 "不能选择未来时间", false);
+        assertCatchupError(404, "CHANNEL_NOT_AVAILABLE", "backend unpublished channel",
+                "频道暂不可回看", false);
+        assertCatchupError(422, "INVALID_TIMESTAMP", "backend invalid timestamp",
+                "时间格式无效", false);
     }
 
     @Test public void genericCatchupServerFailuresStayRetryableWithoutInventingDiagnostics()

@@ -355,10 +355,12 @@ public final class OkHttpTerminalApi implements TerminalApi {
     }
 
     private static String catchupMessage(String code) {
+        if ("CHANNEL_NOT_AVAILABLE".equals(code)) return "频道暂不可回看";
         if ("NO_RECORDING".equals(code)) return "暂无可回看录像";
         if ("RECORDING_GAP".equals(code)) return "该时间段无录像";
         if ("TIME_EXPIRED".equals(code)) return "录像已过期";
         if ("TIME_IN_FUTURE".equals(code)) return "不能选择未来时间";
+        if ("INVALID_TIMESTAMP".equals(code)) return "时间格式无效";
         if ("RECORDER_UNAVAILABLE".equals(code)) return "录像服务暂不可用";
         return null;
     }
