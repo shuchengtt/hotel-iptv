@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, Delete, Edit, Upload, VideoPlay } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, Delete, Edit, Upload, VideoPlay, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { adminApi } from '@/api/admin'
@@ -39,6 +39,22 @@ const sortedChannels = computed(() => [...draftStore.channels].sort(
 
 function runtime(channelId: string): RuntimeStream | undefined {
   return runtimeStreams.value.find((item) => item.channelId === channelId)
+}
+
+function processingProfileLabel(value: RuntimeStream['processingProfile'] | ProbeResult['processingProfile']): string {
+  if (value === 'audio_transcode') return '仅音频转 AAC'
+  if (value === 'audio_resync') return '音频同步修正'
+  if (value === 'copy') return '原码转封装'
+  return '质量信息待检测'
+}
+
+function qualitySummary(stream: RuntimeStream): string {
+  const dimensions = stream.width && stream.height ? `${stream.width} × ${stream.height}` : '分辨率待检测'
+  const codecs = [stream.outputVideoCodec, stream.outputAudioCodec]
+    .map((item) => item?.toUpperCase().replace('H264', 'H.264'))
+    .filter(Boolean)
+    .join('/')
+  return [dimensions, codecs || '编码待检测', processingProfileLabel(stream.processingProfile)].join(' · ')
 }
 
 function logoUrl(channel: ChannelDraft): string | null {
@@ -268,7 +284,12 @@ onMounted(async () => {
           <strong>{{ channel.number }}</strong>
           <span class="channel-name-cell">
             <img v-if="logoUrl(channel)" :src="logoUrl(channel)!" :alt="`${channel.name} 台标`" />
-            <span>{{ channel.name }}<small>{{ channel.mediaPath }}</small></span>
+            <span>
+              {{ channel.name }}<small>{{ channel.mediaPath }}</small>
+              <small v-if="runtime(channel.id)" class="quality-line">{{ qualitySummary(runtime(channel.id)!) }}</small>
+              <small v-if="(runtime(channel.id)?.gopSeconds ?? 0) > 2" class="quality-warning" title="关键帧间隔偏长，会增加切台首帧等待时间"><el-icon><WarningFilled /></el-icon>切台可能超过 2 秒</small>
+              <small v-if="Math.abs(runtime(channel.id)?.avOffsetMs ?? 0) > 100" class="quality-warning" title="音画起始时间偏差超过 100 毫秒"><el-icon><WarningFilled /></el-icon>音画同步偏差 {{ Math.abs(runtime(channel.id)?.avOffsetMs ?? 0) }} ms</small>
+            </span>
           </span>
           <span class="source-mode-label">
             {{ channel.sourceMode === 'multicast' ? '组播 · UDP' : `单播 · ${channel.sourceType === 'http_stream' ? 'HTTP' : channel.sourceType.toUpperCase()}` }}
@@ -365,6 +386,10 @@ onMounted(async () => {
           <span>{{ probeResult.videoCodec ?? '-' }} / {{ probeResult.audioCodec ?? '-' }}</span>
           <span>{{ probeResult.width ?? '-' }} × {{ probeResult.height ?? '-' }}</span>
           <span>{{ probeResult.bitrateBps ? `${(probeResult.bitrateBps / 1_000_000).toFixed(1)} Mbps` : '-' }}</span>
+          <span>{{ processingProfileLabel(probeResult.processingProfile) }}</span>
+          <span>{{ probeResult.frameRate ? `${probeResult.frameRate.toFixed(2)} fps` : '-' }}</span>
+          <span>{{ probeResult.gopSeconds === null ? 'GOP -' : `GOP ${probeResult.gopSeconds.toFixed(1)} 秒` }}</span>
+          <span>{{ probeResult.avOffsetMs === null ? '音画偏移 -' : `音画偏移 ${probeResult.avOffsetMs} ms` }}</span>
         </div>
       </div>
       <template #footer>

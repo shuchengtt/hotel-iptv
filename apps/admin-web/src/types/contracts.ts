@@ -203,6 +203,18 @@ export interface ProbeResult {
   frameRate: number | null
   bitrateBps: number | null
   compatible: boolean
+  processingProfile: 'copy' | 'audio_transcode' | 'audio_resync' | null
+  videoProfile: string | null
+  videoLevel: number | null
+  pixelFormat: string | null
+  videoBitrateBps: number | null
+  audioSampleRate: number | null
+  audioChannels: number | null
+  audioBitrateBps: number | null
+  gopSeconds: number | null
+  avOffsetMs: number | null
+  timestampDiscontinuities: number
+  decodeErrors: number
 }
 
 export interface PublishResult {
@@ -327,6 +339,19 @@ export interface RuntimeStream {
   pathReady: boolean
   publishers: number
   readers: number
+  processingProfile: 'copy' | 'audio_transcode' | 'audio_resync' | null
+  inputVideoCodec: string | null
+  inputAudioCodec: string | null
+  outputVideoCodec: string | null
+  outputAudioCodec: string | null
+  width: number | null
+  height: number | null
+  frameRate: number | null
+  bitrateBps: number | null
+  gopSeconds: number | null
+  avOffsetMs: number | null
+  hlsReady: boolean | null
+  recentLog: string | null
 }
 
 export interface TerminalStatus {

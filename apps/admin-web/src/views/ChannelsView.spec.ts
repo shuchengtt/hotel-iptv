@@ -77,7 +77,7 @@ describe('ChannelsView', () => {
     api.listAssets.mockResolvedValue([])
     api.listVodTitles.mockResolvedValue([])
     api.listRuntimeStreams.mockResolvedValue([
-      { channelId: 'channel-1', number: 1, name: 'CCTV-1', mediaPath: '/live/cctv-1', state: 'running', retryCount: 0, lastError: null, lastStartedAt: 'now', pathReady: true, publishers: 1, readers: 12 },
+      { channelId: 'channel-1', number: 1, name: 'CCTV-1', mediaPath: '/live/cctv-1', state: 'running', retryCount: 0, lastError: null, lastStartedAt: 'now', pathReady: true, publishers: 1, readers: 12, processingProfile: 'copy', inputVideoCodec: 'h264', inputAudioCodec: 'aac', outputVideoCodec: 'h264', outputAudioCodec: 'aac', width: 1920, height: 1080, frameRate: 25, bitrateBps: 4_128_000, gopSeconds: 2.4, avOffsetMs: 140, hlsReady: true, recentLog: null },
     ])
     api.updateChannel.mockImplementation(async (id, patch) => ({
       ...channels.find((item) => item.id === id),
@@ -98,6 +98,32 @@ describe('ChannelsView', () => {
     expect(wrapper.text()).toContain('CCTV-1')
     expect(wrapper.text()).toContain('运行中')
     expect(wrapper.text()).toContain('12')
+    expect(wrapper.text()).toContain('1920 × 1080')
+    expect(wrapper.text()).toContain('原码转封装')
+    expect(wrapper.text()).toContain('切台可能超过 2 秒')
+    expect(wrapper.text()).toContain('音画同步偏差 140 ms')
+  })
+
+  it('shows probe compatibility details and publish warnings in the edit drawer', async () => {
+    api.probeChannel.mockResolvedValue({
+      videoCodec: 'h264', audioCodec: 'mp2', width: 1920, height: 1080,
+      frameRate: 25, bitrateBps: 4_128_000, compatible: true,
+      processingProfile: 'audio_resync', videoProfile: 'High', videoLevel: 41,
+      pixelFormat: 'yuv420p', videoBitrateBps: 4_000_000, audioSampleRate: 48_000,
+      audioChannels: 2, audioBitrateBps: 128_000, gopSeconds: 2.4, avOffsetMs: 140,
+      timestampDiscontinuities: 0, decodeErrors: 0,
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="edit-channel-1"]').trigger('click')
+    await flushPromises()
+    ;(document.querySelector('[data-testid="probe-channel"]') as HTMLButtonElement).click()
+    await flushPromises()
+
+    expect(document.body.textContent).toContain('信号源兼容')
+    expect(document.body.textContent).toContain('音频同步修正')
+    expect(document.body.textContent).toContain('GOP 2.4 秒')
+    expect(document.body.textContent).toContain('音画偏移 140 ms')
   })
 
   it('validates unique channel numbers and only patches explicitly changed fields', async () => {

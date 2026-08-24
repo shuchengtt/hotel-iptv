@@ -124,7 +124,26 @@ async def test_runtime_streams_and_terminals_are_projected(db_session) -> None:
     db_session.add(published)
     await db_session.flush()
     db_session.add(CurrentPublishedVersion(published_version_id=published.id))
-    db_session.add(StreamRuntime(channel_id=channel.id, state="reconnecting", retry_count=2))
+    db_session.add(
+        StreamRuntime(
+            channel_id=channel.id,
+            state="reconnecting",
+            retry_count=2,
+            processing_profile="audio_resync",
+            input_video_codec="h264",
+            input_audio_codec="mp2",
+            output_video_codec="h264",
+            output_audio_codec="aac",
+            width=1920,
+            height=1080,
+            frame_rate=25.0,
+            bitrate_bps=4_128_000,
+            gop_seconds=2.4,
+            av_offset_ms=140,
+            hls_ready=True,
+            recent_log="[mpegts] DTS out of order",
+        )
+    )
     terminal = Terminal(
         installation_id=f"terminal-{uuid4()}",
         token_hash="hash",
@@ -140,6 +159,21 @@ async def test_runtime_streams_and_terminals_are_projected(db_session) -> None:
     stream = next(item for item in streams if item["channel_id"] == str(channel.id))
     assert stream["state"] == "reconnecting"
     assert stream["path_ready"] is True
+    assert stream | {
+        "processing_profile": "audio_resync",
+        "input_video_codec": "h264",
+        "input_audio_codec": "mp2",
+        "output_video_codec": "h264",
+        "output_audio_codec": "aac",
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": 25.0,
+        "bitrate_bps": 4_128_000,
+        "gop_seconds": 2.4,
+        "av_offset_ms": 140,
+        "hls_ready": True,
+        "recent_log": "[mpegts] DTS out of order",
+    } == stream
     item = next(item for item in terminals if item["device_id"] == str(terminal.id))
     assert item["online"] is False
 
@@ -191,6 +225,19 @@ async def test_runtime_streams_use_current_published_channel_metadata(db_session
                 "path_ready": True,
                 "publishers": 1,
                 "readers": 1,
+                "processing_profile": "copy",
+                "input_video_codec": None,
+                "input_audio_codec": None,
+                "output_video_codec": None,
+                "output_audio_codec": None,
+                "width": None,
+                "height": None,
+                "frame_rate": None,
+                "bitrate_bps": None,
+                "gop_seconds": None,
+                "av_offset_ms": None,
+                "hls_ready": False,
+                "recent_log": None,
             }
         ]
     finally:

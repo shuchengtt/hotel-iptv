@@ -43,6 +43,19 @@ const publishedStream = {
   pathReady: true,
   publishers: 1,
   readers: 2,
+  processingProfile: 'copy' as const,
+  inputVideoCodec: 'h264',
+  inputAudioCodec: 'aac',
+  outputVideoCodec: 'h264',
+  outputAudioCodec: 'aac',
+  width: 1920,
+  height: 1080,
+  frameRate: 25,
+  bitrateBps: 4_128_000,
+  gopSeconds: 2,
+  avOffsetMs: 0,
+  hlsReady: true,
+  recentLog: null,
 }
 
 const mountedWrappers: VueWrapper[] = []

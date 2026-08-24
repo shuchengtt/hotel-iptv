@@ -128,6 +128,18 @@ interface ProbeApi {
   frame_rate: number | null
   bitrate_bps: number | null
   compatible: boolean
+  processing_profile: ProbeResult['processingProfile']
+  video_profile: string | null
+  video_level: number | null
+  pixel_format: string | null
+  video_bitrate_bps: number | null
+  audio_sample_rate: number | null
+  audio_channels: number | null
+  audio_bitrate_bps: number | null
+  gop_seconds: number | null
+  av_offset_ms: number | null
+  timestamp_discontinuities: number
+  decode_errors: number
 }
 
 interface PublishResultApi {
@@ -233,6 +245,19 @@ interface RuntimeStreamApi {
   path_ready: boolean
   publishers: number
   readers: number
+  processing_profile: RuntimeStream['processingProfile']
+  input_video_codec: string | null
+  input_audio_codec: string | null
+  output_video_codec: string | null
+  output_audio_codec: string | null
+  width: number | null
+  height: number | null
+  frame_rate: number | null
+  bitrate_bps: number | null
+  gop_seconds: number | null
+  av_offset_ms: number | null
+  hls_ready: boolean | null
+  recent_log: string | null
 }
 
 interface TerminalStatusApi {
@@ -708,6 +733,18 @@ export const adminApi = {
       frameRate: data.frame_rate,
       bitrateBps: data.bitrate_bps,
       compatible: data.compatible,
+      processingProfile: data.processing_profile,
+      videoProfile: data.video_profile,
+      videoLevel: data.video_level,
+      pixelFormat: data.pixel_format,
+      videoBitrateBps: data.video_bitrate_bps,
+      audioSampleRate: data.audio_sample_rate,
+      audioChannels: data.audio_channels,
+      audioBitrateBps: data.audio_bitrate_bps,
+      gopSeconds: data.gop_seconds,
+      avOffsetMs: data.av_offset_ms,
+      timestampDiscontinuities: data.timestamp_discontinuities,
+      decodeErrors: data.decode_errors,
     }
   },
 
@@ -879,6 +916,19 @@ export const adminApi = {
       pathReady: item.path_ready,
       publishers: item.publishers,
       readers: item.readers,
+      processingProfile: item.processing_profile,
+      inputVideoCodec: item.input_video_codec,
+      inputAudioCodec: item.input_audio_codec,
+      outputVideoCodec: item.output_video_codec,
+      outputAudioCodec: item.output_audio_codec,
+      width: item.width,
+      height: item.height,
+      frameRate: item.frame_rate,
+      bitrateBps: item.bitrate_bps,
+      gopSeconds: item.gop_seconds,
+      avOffsetMs: item.av_offset_ms,
+      hlsReady: item.hls_ready,
+      recentLog: item.recent_log,
     }))
   },
 

@@ -221,6 +221,19 @@ async def list_runtime_streams(
                     and str(item.get("path", "")).lstrip("/") == path_name
                     for item in sessions
                 ),
+                "processing_profile": runtime.processing_profile if runtime else None,
+                "input_video_codec": runtime.input_video_codec if runtime else None,
+                "input_audio_codec": runtime.input_audio_codec if runtime else None,
+                "output_video_codec": runtime.output_video_codec if runtime else None,
+                "output_audio_codec": runtime.output_audio_codec if runtime else None,
+                "width": runtime.width if runtime else None,
+                "height": runtime.height if runtime else None,
+                "frame_rate": runtime.frame_rate if runtime else None,
+                "bitrate_bps": runtime.bitrate_bps if runtime else None,
+                "gop_seconds": runtime.gop_seconds if runtime else None,
+                "av_offset_ms": runtime.av_offset_ms if runtime else None,
+                "hls_ready": runtime.hls_ready if runtime else None,
+                "recent_log": runtime.recent_log if runtime else None,
             }
         )
     return result
