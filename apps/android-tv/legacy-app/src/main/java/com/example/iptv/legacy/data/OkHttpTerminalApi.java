@@ -162,7 +162,7 @@ public final class OkHttpTerminalApi implements TerminalApi {
                 catchupPath(channelId, "ranges")).get().build();
         Response response = execute(request);
         try {
-            requireSuccessful(response, "获取回看时间段失败");
+            requireCatchupSuccessful(response, "获取回看时间段失败");
             JSONObject body = new JSONObject(bodyText(response));
             String responseChannel = body.getString("channel_id");
             long windowStart = parseTime(body.getString("window_start"));
@@ -192,7 +192,7 @@ public final class OkHttpTerminalApi implements TerminalApi {
         Request request = authorizedRequest(serverUrl, credentials, path).get().build();
         Response response = execute(request);
         try {
-            requireSuccessful(response, "获取回看清单失败");
+            requireCatchupSuccessful(response, "获取回看清单失败");
             JSONObject body = new JSONObject(bodyText(response));
             List<CatchupManifest.Block> blocks = new ArrayList<CatchupManifest.Block>();
             JSONArray array = body.getJSONArray("blocks");
@@ -310,6 +310,65 @@ public final class OkHttpTerminalApi implements TerminalApi {
         if (!response.isSuccessful()) {
             throw new TerminalApiException(
                     "REG-01", action + "（HTTP " + response.code() + "）");
+        }
+    }
+
+    private static void requireCatchupSuccessful(Response response, String action)
+            throws TerminalApiException {
+        if (response.isSuccessful()) return;
+
+        String body = bodyText(response);
+        CatchupErrorDetail detail = parseCatchupError(body);
+        if (detail != null) {
+            String message = catchupMessage(detail.code);
+            if (message == null) {
+                message = response.code() >= 500 ? "回看服务暂不可用" : "回看服务异常";
+            }
+            throw new TerminalApiException(detail.code, message, response.code() >= 500,
+                    detail.code, detail.message);
+        }
+        if (response.code() == 401 || response.code() == 403) {
+            throw new TerminalApiException("AUTH-01", action + "，终端凭据已失效");
+        }
+        if (response.code() == 404) {
+            throw new TerminalApiException("REG-01", action + "（HTTP 404）");
+        }
+        if (response.code() >= 500) {
+            throw new TerminalApiException("NET-01", "回看服务暂不可用");
+        }
+        throw new TerminalApiException("REG-01", action + "（HTTP " + response.code() + "）");
+    }
+
+    private static CatchupErrorDetail parseCatchupError(String body) {
+        if (isBlank(body)) return null;
+        try {
+            JSONObject root = new JSONObject(body);
+            JSONObject detail = root.optJSONObject("detail");
+            if (detail == null) return null;
+            String code = detail.optString("code", null);
+            if (isBlank(code)) return null;
+            String message = nullableText(detail, "message");
+            return new CatchupErrorDetail(code, message);
+        } catch (JSONException ignored) {
+            return null;
+        }
+    }
+
+    private static String catchupMessage(String code) {
+        if ("NO_RECORDING".equals(code)) return "暂无可回看录像";
+        if ("RECORDING_GAP".equals(code)) return "该时间段无录像";
+        if ("TIME_EXPIRED".equals(code)) return "录像已过期";
+        if ("TIME_IN_FUTURE".equals(code)) return "不能选择未来时间";
+        if ("RECORDER_UNAVAILABLE".equals(code)) return "录像服务暂不可用";
+        return null;
+    }
+
+    private static final class CatchupErrorDetail {
+        final String code;
+        final String message;
+        CatchupErrorDetail(String code, String message) {
+            this.code = code;
+            this.message = message;
         }
     }
 

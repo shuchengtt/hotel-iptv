@@ -1,5 +1,6 @@
 package com.example.iptv.legacy.model;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -31,12 +32,58 @@ public final class CatchupManifest {
 
     public CatchupManifest withBaseUrl(String serverUrl) {
         List<Block> resolved = new ArrayList<Block>();
-        String base = serverUrl.endsWith("/") ? serverUrl.substring(0, serverUrl.length() - 1) : serverUrl;
+        URI origin = playbackOrigin(serverUrl);
         for (Block block : blocks) {
-            String url = block.url.startsWith("/") ? base + block.url : block.url;
-            resolved.add(new Block(block.start, block.durationMs / 1000D, url));
+            resolved.add(new Block(block.start, block.durationMs / 1000D,
+                    resolvePlaybackUrl(origin, block.url)));
         }
         return new CatchupManifest(requestedStart, actualStart, latest, resolved, nextAvailableStart);
+    }
+
+    private static URI playbackOrigin(String value) {
+        try {
+            URI origin = new URI(value);
+            String scheme = origin.getScheme();
+            if (scheme == null || origin.getHost() == null || origin.getUserInfo() != null
+                    || origin.getRawQuery() != null || origin.getRawFragment() != null
+                    || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+                throw invalidPlaybackUrl();
+            }
+            return new URI(scheme.toLowerCase(), null, origin.getHost().toLowerCase(),
+                    origin.getPort(), null, null, null);
+        } catch (IllegalArgumentException error) {
+            throw error;
+        } catch (Exception error) {
+            throw invalidPlaybackUrl();
+        }
+    }
+
+    private static String resolvePlaybackUrl(URI origin, String value) {
+        try {
+            URI relative = new URI(value);
+            if (relative.isAbsolute() || relative.getRawAuthority() != null || relative.isOpaque()
+                    || relative.getRawFragment() != null
+                    || !"/playback/get".equals(relative.getRawPath())) {
+                throw invalidPlaybackUrl();
+            }
+            URI resolved = origin.resolve(relative);
+            if (!sameOrigin(origin, resolved)) throw invalidPlaybackUrl();
+            return resolved.toASCIIString();
+        } catch (IllegalArgumentException error) {
+            throw error;
+        } catch (Exception error) {
+            throw invalidPlaybackUrl();
+        }
+    }
+
+    private static boolean sameOrigin(URI expected, URI actual) {
+        return expected.getScheme().equalsIgnoreCase(actual.getScheme())
+                && expected.getHost().equalsIgnoreCase(actual.getHost())
+                && expected.getPort() == actual.getPort();
+    }
+
+    private static IllegalArgumentException invalidPlaybackUrl() {
+        return new IllegalArgumentException("回看分段地址必须是同源 /playback/get 地址");
     }
 
     private void validate() {

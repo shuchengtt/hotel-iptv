@@ -849,6 +849,13 @@ input {
 .recording-table-section .panel-title h2 { margin: 0; font-size: 15px; }
 .recording-table-section .panel-title > span { min-width: 0; color: var(--muted); font-size: 12px; }
 .recording-table-section .panel-title .el-tooltip__trigger { margin-left: auto; }
+.recording-toolbar { justify-content: space-between; }
+.recording-toolbar-heading { display: flex; min-width: 0; align-items: center; gap: 12px; }
+.recording-toolbar-heading > span { min-width: 0; color: var(--muted); font-size: 12px; }
+.recording-cleanup-controls { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.recording-cleanup-cutoff { display: flex; min-width: 0; align-items: center; gap: 6px; color: #343b36; font-size: 12px; white-space: nowrap; }
+.recording-cleanup-cutoff .native-date-input { width: 192px; }
+.recording-cleanup-controls .el-tooltip__trigger { margin-left: 0; }
 .recording-table-scroll { overflow-x: auto; }
 .recording-table { width: 100%; min-width: 860px; border-collapse: collapse; table-layout: fixed; }
 .recording-table th,

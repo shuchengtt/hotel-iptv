@@ -60,6 +60,34 @@ try {
         Stop = { $calls.Add("stop") }
     }
 
+    $initialUnavailableStatePath = Join-Path $runtimeDirectory "initial-unavailable.state.json"
+    $initialUnavailableCalls = [System.Collections.Generic.List[string]]::new()
+    $initialUnavailable = Invoke-RecordingWatchCycle -StatePath $initialUnavailableStatePath -DirectoryStatus ([pscustomobject]@{ Available = $false; Path = $null; Reason = "missing" }) -Commands @{
+        Start = { throw "start should not run" }
+        Stop = { $initialUnavailableCalls.Add("stop") }
+    }
+    Assert-Equal $initialUnavailableCalls.Count 1 "A missing state with an unavailable disk must stop recording services."
+    Assert-Equal $initialUnavailableCalls[0] "stop" "Initial unavailability must converge recording services to stopped."
+    Assert-True $initialUnavailable.Known "A successful initial stop must persist a known state."
+
+    $corruptUnavailableStatePath = Join-Path $runtimeDirectory "corrupt-unavailable.state.json"
+    Set-Content -LiteralPath $corruptUnavailableStatePath -Value "{not json" -Encoding UTF8
+    $corruptUnavailableCalls = [System.Collections.Generic.List[string]]::new()
+    Invoke-RecordingWatchCycle -StatePath $corruptUnavailableStatePath -DirectoryStatus ([pscustomobject]@{ Available = $false; Path = $null; Reason = "missing" }) -Commands @{
+        Start = { throw "start should not run" }
+        Stop = { $corruptUnavailableCalls.Add("stop") }
+    } | Out-Null
+    Assert-Equal $corruptUnavailableCalls.Count 1 "A corrupt state with an unavailable disk must retry the stop convergence."
+
+    $unknownAvailableStatePath = Join-Path $runtimeDirectory "unknown-available.state.json"
+    @{ Reason = "incomplete" } | ConvertTo-Json | Set-Content -LiteralPath $unknownAvailableStatePath -Encoding UTF8
+    $unknownAvailableCalls = [System.Collections.Generic.List[string]]::new()
+    Invoke-RecordingWatchCycle -StatePath $unknownAvailableStatePath -DirectoryStatus $resolved -Commands @{
+        Start = { $unknownAvailableCalls.Add("start") }
+        Stop = { throw "stop should not run" }
+    } | Out-Null
+    Assert-Equal $unknownAvailableCalls.Count 1 "A structurally unknown state with an available disk must start recording services."
+
     Invoke-RecordingWatchCycle -StatePath $statePath -DirectoryStatus $resolved -Commands $commands | Out-Null
     Assert-Equal $calls.Count 1 "An available disk should start recording services."
     Assert-Equal $calls[0] "start" "Availability should start the recording services."
@@ -138,7 +166,7 @@ try {
         Stop = { throw "stop should not run" }
     }
     $failedStart = Invoke-RecordingWatchCycle -StatePath (Join-Path $runtimeDirectory "failed-start.state.json") -DirectoryStatus $resolved -Commands $startFailureCommands
-    Assert-True (-not $failedStart.Available) "A failed start must not advance availability state."
+    Assert-True (-not $failedStart.Known) "A failed start must not persist a known availability state."
     Assert-True ($failedStart.LastFailure -like "start compose failed*") "A failed start should be persisted for reporting."
     Assert-True ($failedStart.Reason -like "start failed: start compose failed*") "A failed start should report the Compose error in watcher state."
     Invoke-RecordingWatchCycle -StatePath (Join-Path $runtimeDirectory "failed-start.state.json") -DirectoryStatus $resolved -Commands @{ Start = { $startCalls.Add("retry") }; Stop = {} } | Out-Null
@@ -151,7 +179,7 @@ try {
         Start = { throw "start should not run" }
         Stop = { $stopCalls.Add("failed"); throw "stop compose failed" }
     }
-    Assert-True $failedStop.Available "A failed stop must retain the prior active state."
+    Assert-True (-not $failedStop.Known) "A failed stop must not persist a known availability state."
     Assert-True ($failedStop.LastFailure -like "stop compose failed*") "A failed stop should be persisted for reporting."
     Assert-True ($failedStop.Reason -like "stop failed: stop compose failed*") "A failed stop should report the Compose error in watcher state."
     Invoke-RecordingWatchCycle -StatePath $failedStopState -DirectoryStatus $missing -Commands @{ Start = {}; Stop = { $stopCalls.Add("retry") } } | Out-Null

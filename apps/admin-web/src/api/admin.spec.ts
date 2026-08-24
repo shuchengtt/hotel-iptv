@@ -444,23 +444,24 @@ describe('adminApi 录像管理契约', () => {
     })
   })
 
-  it('序列化清理范围并保留预览错误代码', async () => {
+  it('序列化可选清理范围并保留预览错误代码', async () => {
     httpMock.post.mockResolvedValue({ data: { deleted_count: 2, skipped_active_count: 1, reclaimed_bytes: 4096 } })
     httpMock.get.mockRejectedValue({ response: { data: { detail: { code: 'RECORDING_GAP', message: '该时间段无录像' } } } })
-    const api = adminApi as typeof adminApi & {
-      cleanupRecordings: (value: { channelIds: string[]; cutoff: string }) => Promise<any>
-      getRecordingManifest: (channelId: string, start: string) => Promise<any>
-    }
+    const api = adminApi as typeof adminApi & { getRecordingManifest: (channelId: string, start: string) => Promise<any> }
 
     const cleanup = await api.cleanupRecordings({ channelIds: ['channel-2', 'channel-1'], cutoff: '2026-08-24T00:00:00Z' })
+    await api.cleanupRecordings({ channelIds: ['channel-2'] })
+    await api.cleanupRecordings({ cutoff: '2026-08-24T00:00:00Z' })
     await expect(api.getRecordingManifest('channel-1', '2026-08-24T00:30:00Z')).rejects.toMatchObject({
       code: 'RECORDING_GAP', message: '该时间段无录像',
     })
 
     expect(cleanup).toEqual({ deletedCount: 2, skippedActiveCount: 1, reclaimedBytes: 4096 })
-    expect(httpMock.post).toHaveBeenCalledWith('/recordings/cleanup', {
+    expect(httpMock.post).toHaveBeenNthCalledWith(1, '/recordings/cleanup', {
       channel_ids: ['channel-2', 'channel-1'], cutoff: '2026-08-24T00:00:00Z',
     })
+    expect(httpMock.post).toHaveBeenNthCalledWith(2, '/recordings/cleanup', { channel_ids: ['channel-2'] })
+    expect(httpMock.post).toHaveBeenNthCalledWith(3, '/recordings/cleanup', { cutoff: '2026-08-24T00:00:00Z' })
   })
 
   it('将未知录像容量状态收敛为服务异常并保留操作提示', async () => {

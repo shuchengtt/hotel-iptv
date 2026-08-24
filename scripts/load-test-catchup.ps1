@@ -122,6 +122,37 @@ function Stop-OwnedProcess {
     } catch [System.Management.Automation.ItemNotFoundException] { }
 }
 
+function Wait-CombinedLoadWorkers {
+    param(
+        [Parameter(Mandatory)] [System.Diagnostics.Process]$RtspProcess,
+        [Parameter(Mandatory)] [System.Diagnostics.Process]$CatchupProcess,
+        [ValidateRange(1, 60)] [int]$PollSeconds,
+        [Parameter(Mandatory)] [scriptblock]$TelemetryAction,
+        [scriptblock]$SleepAction,
+        [scriptblock]$StopProcessAction
+    )
+
+    if ($null -eq $SleepAction) { $SleepAction = { param($seconds) Start-Sleep -Seconds $seconds } }
+    if ($null -eq $StopProcessAction) { $StopProcessAction = { param($process) Stop-OwnedProcess -Process $process } }
+
+    do {
+        $rtspExited = $RtspProcess.HasExited
+        $catchupExited = $CatchupProcess.HasExited
+        if ($rtspExited -and $RtspProcess.ExitCode -ne 0) {
+            if (-not $catchupExited) { & $StopProcessAction $CatchupProcess }
+            return $false
+        }
+        if ($catchupExited -and $CatchupProcess.ExitCode -ne 0) {
+            if (-not $rtspExited) { & $StopProcessAction $RtspProcess }
+            return $false
+        }
+        if ($rtspExited -and $catchupExited) { return $true }
+
+        & $TelemetryAction
+        & $SleepAction $PollSeconds
+    } while ($true)
+}
+
 if ($ImportFunctions) { return }
 
 Push-Location $root
@@ -158,12 +189,10 @@ try {
         $catchupInfo = New-CatchupClientStartInfo -PythonScript $pythonScript -ApiBaseUrl $ApiBaseUrl -DeviceId $DeviceId -TerminalToken $TerminalToken -ChannelId $ChannelId -Sessions $CatchupSessions -DurationSeconds $durationSeconds -OutputPath $clientReport
         $catchupInfo.WorkingDirectory = $root
         $catchupProcess = [System.Diagnostics.Process]::Start($catchupInfo)
-        do {
+        $workersSucceeded = Wait-CombinedLoadWorkers -RtspProcess $rtspProcess -CatchupProcess $catchupProcess -PollSeconds $MetricsIntervalSeconds -TelemetryAction {
             $metrics.Add([pscustomobject](Get-TelemetrySnapshot))
-            Start-Sleep -Seconds $MetricsIntervalSeconds
-        } while (-not $rtspProcess.HasExited -or -not $catchupProcess.HasExited)
-        $rtspProcess.WaitForExit()
-        $catchupProcess.WaitForExit()
+        }
+        if (-not $workersSucceeded) { Write-Error "A combined load worker exited with a nonzero code." }
     } finally {
         Stop-OwnedProcess $catchupProcess
         Stop-OwnedProcess $rtspProcess

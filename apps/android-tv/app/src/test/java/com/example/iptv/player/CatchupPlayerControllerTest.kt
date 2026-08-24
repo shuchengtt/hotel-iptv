@@ -6,6 +6,11 @@ import com.example.iptv.data.CatchupManifest
 import com.example.iptv.data.CatchupRange
 import com.example.iptv.data.CatchupRanges
 import com.example.iptv.data.CatchupRepository
+import com.example.iptv.data.CatchupGateway
+import com.example.iptv.data.DefaultCatchupRepository
+import com.example.iptv.data.TerminalCredentials
+import com.example.iptv.data.TerminalSettings
+import com.example.iptv.data.toDomain
 import com.example.iptv.domain.Channel
 import java.time.Instant
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -15,6 +20,8 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -45,6 +52,29 @@ class CatchupPlayerControllerTest {
         assertEquals(1, engine.prepareCount)
         assertEquals(1, controller.ownedPlayerCount)
         assertFalse(engine.released)
+    }
+
+    @Test
+    fun `relative API playback fixture reaches Media3 as an absolute media item URL`() = runTest {
+        val engine = FakeCatchupEngine()
+        val controller = CatchupPlayerController(
+            channels = channels(),
+            startChannelId = "c1",
+            repository = DefaultCatchupRepository(
+                ControllerFixtureSettings(),
+                RelativePlaybackFixtureGateway(start),
+            ),
+            engineFactory = CatchupPlaybackEngineFactory { engine },
+            scope = this,
+        )
+
+        advanceUntilIdle()
+
+        assertEquals(
+            "https://iptv.local/playback/get?channel=c1&start=2026-08-24T00%3A00%3A00Z",
+            engine.preparedMediaItemUrl,
+        )
+        controller.release()
     }
 
     @Test
@@ -121,67 +151,81 @@ class CatchupPlayerControllerTest {
         controller.seekBySeconds(30)
 
         assertEquals(CatchupPlaybackStatus.LATEST, controller.state.value.status)
-        assertEquals(1, engine.pauseCount)
+        assertEquals(2, engine.pauseCount)
         assertFalse(engine.isPlaying)
         controller.togglePlayPause()
-        assertEquals(1, engine.pauseCount)
+        assertEquals(2, engine.pauseCount)
         assertEquals(0, engine.playCount)
         assertEquals(CatchupPlaybackStatus.LATEST, controller.state.value.status)
     }
 
     @Test
-    fun `gap invalidates a pending manifest so its late reply cannot replace paused media`() = runTest {
+    fun `channel switch stops recorded media and ignores stale callbacks while the replacement loads`() = runTest {
+        val repository = DelayedCatchupRepository(start)
+        val engine = FakeCatchupEngine()
+        val controller = controller(repository, engine)
+        advanceUntilIdle()
+        repository.delay("c2")
+        val pausesBefore = engine.pauseCount
+
+        controller.selectChannel("c2")
+        runCurrent()
+
+        assertEquals(pausesBefore + 1, engine.pauseCount)
+        assertFalse(engine.isPlaying)
+        assertEquals(CatchupPlaybackStatus.LOADING, controller.state.value.status)
+        engine.listener.onReady()
+        assertEquals(CatchupPlaybackStatus.LOADING, controller.state.value.status)
+        assertFalse(engine.isPlaying)
+
+        repository.complete("c2")
+        advanceUntilIdle()
+        controller.release()
+    }
+
+    @Test
+    fun `absolute seek stops recorded media and ignores stale callbacks while its manifest loads`() = runTest {
         val repository = TerminalRaceRepository(start)
         val engine = FakeCatchupEngine()
         val controller = controller(repository, engine)
         advanceUntilIdle()
         repository.delay(start.plusSeconds(30))
+        val pausesBefore = engine.pauseCount
 
         controller.seekBySeconds(30)
         runCurrent()
-        assertTrue(repository.isPending(start.plusSeconds(30)))
 
+        assertTrue(repository.isPending(start.plusSeconds(30)))
+        assertEquals(pausesBefore + 1, engine.pauseCount)
+        assertFalse(engine.isPlaying)
         engine.listener.onEnded()
-        engine.listener.onEnded()
-        val preparedAtGap = engine.prepareCount
-        assertEquals(CatchupPlaybackStatus.GAP, controller.state.value.status)
+        engine.listener.onError("stale playback error")
+        engine.listener.onReady()
+        assertEquals(CatchupPlaybackStatus.LOADING, controller.state.value.status)
         assertFalse(engine.isPlaying)
 
         repository.complete(start.plusSeconds(30))
         advanceUntilIdle()
-
-        assertEquals(CatchupPlaybackStatus.GAP, controller.state.value.status)
-        assertFalse(engine.isPlaying)
-        assertEquals(preparedAtGap, engine.prepareCount)
-        assertEquals(0, engine.playCount)
+        controller.release()
     }
 
     @Test
-    fun `latest invalidates a pending manifest so its late reply cannot replace paused media`() = runTest {
-        val repository = TerminalRaceRepository(start)
+    fun `failed retry stays paused and ignores stale callbacks until a replacement is prepared`() = runTest {
+        val repository = FailingCatchupRepository(start)
         val engine = FakeCatchupEngine()
         val controller = controller(repository, engine)
         advanceUntilIdle()
-        controller.selectTime(start.plusSeconds(90))
-        advanceUntilIdle()
-        repository.delay(start.plusSeconds(90))
+        repository.failNextManifest = true
 
-        controller.seekBySeconds(-30)
-        runCurrent()
-        assertTrue(repository.isPending(start.plusSeconds(90)))
-
-        engine.listener.onEnded()
-        val preparedAtLatest = engine.prepareCount
-        assertEquals(CatchupPlaybackStatus.LATEST, controller.state.value.status)
-        assertFalse(engine.isPlaying)
-
-        repository.complete(start.plusSeconds(90))
+        controller.retry()
         advanceUntilIdle()
 
-        assertEquals(CatchupPlaybackStatus.LATEST, controller.state.value.status)
+        assertEquals(CatchupPlaybackStatus.ERROR, controller.state.value.status)
         assertFalse(engine.isPlaying)
-        assertEquals(preparedAtLatest, engine.prepareCount)
-        assertEquals(0, engine.playCount)
+        engine.listener.onReady()
+        assertEquals(CatchupPlaybackStatus.ERROR, controller.state.value.status)
+        assertFalse(engine.isPlaying)
+        controller.release()
     }
 
     @Test
@@ -293,6 +337,7 @@ private class FakeCatchupEngine : CatchupPlaybackEngine {
     override var positionMs = 0L
     override var isPlaying = true
     var preparedUrl: String? = null
+    var preparedMediaItemUrl: String? = null
     var preparedPositionMs: Long? = null
     var prepareCount = 0
     var playCount = 0
@@ -301,6 +346,7 @@ private class FakeCatchupEngine : CatchupPlaybackEngine {
 
     override fun prepare(url: String, startPositionMs: Long) {
         preparedUrl = url
+        preparedMediaItemUrl = androidx.media3.common.MediaItem.fromUri(url).requestMetadata.mediaUri?.toString() ?: url
         preparedPositionMs = startPositionMs
         prepareCount += 1
         isPlaying = true
@@ -365,17 +411,70 @@ private open class FakeCatchupRepository(private val start: Instant) : CatchupRe
 }
 
 private class DelayedCatchupRepository(start: Instant) : FakeCatchupRepository(start) {
+    private val delayed = mutableSetOf<String>()
     private val replies = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
 
     override suspend fun fetchManifest(channelId: String, start: Instant): CatchupManifest {
-        withContext(NonCancellable) { replies.getOrPut(channelId) { kotlinx.coroutines.CompletableDeferred() }.await() }
+        if (channelId in delayed) {
+            withContext(NonCancellable) { replies.getOrPut(channelId) { kotlinx.coroutines.CompletableDeferred() }.await() }
+        }
         return manifest(channelId, start)
+    }
+
+    fun delay(channelId: String) {
+        delayed += channelId
     }
 
     fun complete(channelId: String) {
         replies.getOrPut(channelId) { kotlinx.coroutines.CompletableDeferred() }.complete(Unit)
     }
 }
+
+private class FailingCatchupRepository(start: Instant) : FakeCatchupRepository(start) {
+    var failNextManifest = false
+
+    override suspend fun fetchManifest(channelId: String, start: Instant): CatchupManifest {
+        if (failNextManifest) {
+            failNextManifest = false
+            error("manifest unavailable")
+        }
+        return super.fetchManifest(channelId, start)
+    }
+}
+
+private class ControllerFixtureSettings : TerminalSettings {
+    override val serverUrl = MutableStateFlow<String?>("https://iptv.local")
+    override val credentials = MutableStateFlow<TerminalCredentials?>(TerminalCredentials("device-1", "token-1"))
+}
+
+private class RelativePlaybackFixtureGateway(private val start: Instant) : CatchupGateway {
+    override suspend fun fetchCatchupRanges(
+        serverUrl: String,
+        credentials: TerminalCredentials,
+        channelId: String,
+    ): CatchupRanges = CatchupRanges(
+        channelId = channelId,
+        window = CatchupRange(start, start.plusSeconds(60)),
+        earliest = start,
+        latest = start.plusSeconds(60),
+        ranges = listOf(CatchupRange(start, start.plusSeconds(60))),
+        gaps = emptyList(),
+        status = CatchupAvailability.AVAILABLE,
+    )
+
+    override suspend fun fetchCatchupManifest(
+        serverUrl: String,
+        credentials: TerminalCredentials,
+        channelId: String,
+        start: Instant,
+    ): CatchupManifest = catchupFixtureJson
+        .decodeFromString<com.example.iptv.data.CatchupManifestPayload>(
+            """{"requested_start":"2026-08-24T00:00:00Z","actual_start":"2026-08-24T00:00:00Z","latest":"2026-08-24T00:01:00Z","blocks":[{"start":"2026-08-24T00:00:00Z","duration_seconds":60.0,"url":"/playback/get?channel=c1&start=2026-08-24T00%3A00%3A00Z"}],"next_available_start":null}""",
+        )
+        .toDomain()
+}
+
+private val catchupFixtureJson = Json { ignoreUnknownKeys = true }
 
 private class TerminalRaceRepository(start: Instant) : FakeCatchupRepository(start) {
     private val delayed = mutableSetOf<Instant>()

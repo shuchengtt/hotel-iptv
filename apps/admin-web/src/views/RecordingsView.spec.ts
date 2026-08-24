@@ -81,7 +81,7 @@ describe('RecordingsView', () => {
     wrapper.unmount()
   })
 
-  it('confirms exact selected channel names and cutoff, then refreshes all recording data', async () => {
+  it('cleans selected channels without coupling scope to preview time', async () => {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     const wrapper = mountView()
     await flushPromises()
@@ -93,11 +93,75 @@ describe('RecordingsView', () => {
       expect.stringContaining('体育频道'), '清理录像', expect.any(Object),
     )
     expect(ElMessageBox.confirm).toHaveBeenCalledWith(
-      expect.stringContaining('2026-08-23T16:05:00Z'), '清理录像', expect.any(Object),
+      expect.stringContaining('未指定'), '清理录像', expect.any(Object),
     )
-    expect(api.cleanupRecordings).toHaveBeenCalledWith({ channelIds: ['channel-2'], cutoff: '2026-08-23T16:05:00Z' })
+    expect(api.cleanupRecordings).toHaveBeenCalledWith({ channelIds: ['channel-2'] })
     expect(api.getRecordingOverview).toHaveBeenCalledTimes(2)
     expect(api.listRecordingChannels).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('cleans all channels before an operator-selected Shanghai cutoff', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="cleanup-cutoff"]').setValue('2026-08-24T00:00')
+    await wrapper.get('[data-testid="cleanup-recordings"]').trigger('click')
+    await flushPromises()
+
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      expect.stringContaining('全部已发布频道'), '清理录像', expect.any(Object),
+    )
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      expect.stringContaining('2026-08-24 00:00（中国标准时间）'), '清理录像', expect.any(Object),
+    )
+    expect(api.cleanupRecordings).toHaveBeenCalledWith({ cutoff: '2026-08-23T16:00:00Z' })
+    wrapper.unmount()
+  })
+
+  it('confirms exact selected channel names and the selected Shanghai cutoff', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="select-recording-channel-2"]').trigger('click')
+    await wrapper.get('[data-testid="cleanup-cutoff"]').setValue('2026-08-24T00:00')
+    await wrapper.get('[data-testid="cleanup-recordings"]').trigger('click')
+    await flushPromises()
+
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      expect.stringContaining('体育频道'), '清理录像', expect.any(Object),
+    )
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      expect.stringContaining('2026-08-24 00:00（中国标准时间）'), '清理录像', expect.any(Object),
+    )
+    expect(api.cleanupRecordings).toHaveBeenCalledWith({ channelIds: ['channel-2'], cutoff: '2026-08-23T16:00:00Z' })
+    wrapper.unmount()
+  })
+
+  it('disables cleanup when the explicit cutoff is outside the recorded window', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    const cutoff = wrapper.get('[data-testid="cleanup-cutoff"]')
+    await cutoff.setValue('2026-08-24T00:06')
+
+    expect(wrapper.get('[data-testid="cleanup-recordings"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('截止时间须在可清理录像范围内')
+    wrapper.unmount()
+  })
+
+  it('requires a cleanup scope and rejects a future cutoff', async () => {
+    vi.setSystemTime(new Date('2026-08-24T00:30:00Z'))
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="cleanup-recordings"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="cleanup-cutoff"]').setValue('2026-08-24T09:00')
+
+    expect(wrapper.get('[data-testid="cleanup-recordings"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('截止时间不能晚于当前时间')
     wrapper.unmount()
   })
 

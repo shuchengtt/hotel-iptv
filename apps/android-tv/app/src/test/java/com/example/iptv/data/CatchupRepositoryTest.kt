@@ -4,6 +4,7 @@ import java.time.Instant
 import com.example.iptv.player.CatchupTimeline
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -184,6 +185,61 @@ class CatchupRepositoryTest {
     }
 
     @Test
+    fun `manifest parser keeps the relative playback path from the API wire response`() = runTest {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(manifestJson()))
+        server.start()
+        try {
+            val manifest = HttpTerminalApi().fetchCatchupManifest(
+                server.url("/").toString(),
+                TerminalCredentials("device-1", "token-1"),
+                "channel-1",
+                Instant.parse("2026-08-24T00:00:30Z"),
+            )
+
+            assertEquals("/playback/get?channel=channel-1&start=2026-08-24T00%3A00%3A30Z", manifest.blocks.single().url)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `repository resolves relative playback paths against the normalized saved server origin`() = runTest {
+        val settings = FakeCatchupSettings().apply { serverUrl.value = " HTTPS://IPTV.LOCAL:8443/ " }
+        val gateway = FakeCatchupGateway().apply { manifest = manifestFromApiFixture() }
+        val repository = DefaultCatchupRepository(settings, gateway)
+
+        val manifest = repository.fetchManifest("channel-1", Instant.parse("2026-08-24T00:00:30Z"))
+
+        assertEquals("https://iptv.local:8443/playback/get?channel=channel-1&start=2026-08-24T00%3A00%3A30Z", manifest.blocks.single().url)
+        assertEquals("https://IPTV.LOCAL:8443", gateway.serverUrl)
+    }
+
+    @Test
+    fun `repository rejects non relative cross origin internal host and malformed playback URLs`() = runTest {
+        val settings = FakeCatchupSettings()
+        val gateway = FakeCatchupGateway()
+        val repository = DefaultCatchupRepository(settings, gateway)
+        val requested = Instant.parse("2026-08-24T00:00:30Z")
+        val invalidUrls = listOf(
+            "https://media.example/playback/get?channel=channel-1",
+            "http://127.0.0.1/playback/get?channel=channel-1",
+            "//127.0.0.1/playback/get?channel=channel-1",
+            "/playback/other?channel=channel-1",
+            "/playback/get",
+            "/playback/get?channel=%",
+        )
+
+        invalidUrls.forEach { url ->
+            gateway.manifest = manifestFromApiFixture(url)
+
+            assertThrows(MalformedCatchupResponseException::class.java) {
+                kotlinx.coroutines.runBlocking { repository.fetchManifest("channel-1", requested) }
+            }
+        }
+    }
+
+    @Test
     fun `ranges outside the effective window and non complement gaps are rejected`() = runTest {
         val server = MockWebServer()
         server.enqueue(
@@ -261,6 +317,7 @@ private class FakeCatchupGateway : CatchupGateway {
     var serverUrl: String? = null
     var credentials: TerminalCredentials? = null
     var channelId: String? = null
+    var manifest: CatchupManifest = manifestFromApiFixture()
 
     override suspend fun fetchCatchupRanges(
         serverUrl: String,
@@ -278,7 +335,12 @@ private class FakeCatchupGateway : CatchupGateway {
         credentials: TerminalCredentials,
         channelId: String,
         start: Instant,
-    ): CatchupManifest = error("not used")
+    ): CatchupManifest {
+        this.serverUrl = serverUrl
+        this.credentials = credentials
+        this.channelId = channelId
+        return manifest
+    }
 }
 
 private fun rangesJson(extra: String = "") = """
@@ -299,10 +361,21 @@ private fun manifestJson() = """
       "requested_start":"2026-08-24T00:00:30Z",
       "actual_start":"2026-08-24T00:00:30Z",
       "latest":"2026-08-24T00:40:00Z",
-      "blocks":[{"start":"2026-08-24T00:00:30Z","duration_seconds":30.0,"url":"/playback/channel-1.mp4"}],
+      "blocks":[{"start":"2026-08-24T00:00:30Z","duration_seconds":30.0,"url":"/playback/get?channel=channel-1&start=2026-08-24T00%3A00%3A30Z"}],
       "next_available_start":"2026-08-24T00:30:00Z"
     }
 """.trimIndent()
+
+private fun manifestFromApiFixture(
+    url: String = "/playback/get?channel=channel-1&start=2026-08-24T00%3A00%3A30Z",
+): CatchupManifest = catchupFixtureJson
+    .decodeFromString<CatchupManifestPayload>(manifestJson().replace(
+        "/playback/get?channel=channel-1&start=2026-08-24T00%3A00%3A30Z",
+        url,
+    ))
+    .toDomain()
+
+private val catchupFixtureJson = Json { ignoreUnknownKeys = true }
 
 private fun keyframeAlignedManifestJson() = """
     {

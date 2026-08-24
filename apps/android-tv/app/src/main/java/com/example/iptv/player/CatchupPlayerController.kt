@@ -135,6 +135,7 @@ class CatchupPlayerController(
     private val engine = engineFactory.create()
     private var requestJob: Job? = null
     private var requestVersion = 0L
+    private var currentMediaVersion: Long? = null
     private var currentBlockIndex = -1
     private var released = false
 
@@ -143,7 +144,7 @@ class CatchupPlayerController(
     init {
         engine.listener = object : CatchupPlaybackEngine.Listener {
             override fun onReady() {
-                if (!released && mutableState.value.status == CatchupPlaybackStatus.LOADING) {
+                if (canHandleCurrentMediaCallback() && mutableState.value.status == CatchupPlaybackStatus.LOADING) {
                     mutableState.value = mutableState.value.copy(
                         status = CatchupPlaybackStatus.PLAYING,
                         errorMessage = null,
@@ -152,10 +153,12 @@ class CatchupPlayerController(
                 }
             }
 
-            override fun onEnded() = advanceBlock()
+            override fun onEnded() {
+                if (canHandleCurrentMediaCallback()) advanceBlock()
+            }
 
             override fun onError(message: String) {
-                if (!released) {
+                if (canHandleCurrentMediaCallback()) {
                     mutableState.value = mutableState.value.copy(
                         status = CatchupPlaybackStatus.ERROR,
                         errorMessage = message,
@@ -207,10 +210,11 @@ class CatchupPlayerController(
         val next = channels.indexOfFirst { it.id == channelId }
         if (next == -1 || next == channelIndex || released) return
         val priorTime = playbackTime()
+        val version = beginNetworkLoad()
         channelIndex = next
         mutableState.value = CatchupPlayerState(currentChannel(), playbackTime = priorTime)
         updateDisplayTime(priorTime)
-        loadChannel(priorTime)
+        loadChannel(priorTime, version)
     }
 
     fun channelUp() = selectChannel(channels[(channelIndex + 1) % channels.size].id)
@@ -238,13 +242,13 @@ class CatchupPlayerController(
         if (released) return
         released = true
         invalidatePendingRequest(cancelPendingJob = true)
+        currentMediaVersion = null
         engine.listener = CatchupPlaybackEngine.Listener.NONE
         mutableActivePlayer.value = null
         engine.release()
     }
 
-    private fun loadChannel(preferredTime: Instant?) {
-        val version = nextRequestVersion()
+    private fun loadChannel(preferredTime: Instant?, version: Long = beginNetworkLoad()) {
         mutableState.value = mutableState.value.copy(
             availability = null,
             manifest = null,
@@ -271,7 +275,7 @@ class CatchupPlayerController(
                     return@launch
                 }
                 val manifest = repository.fetchManifest(currentChannel().id, target)
-                if (isCurrent(version)) activateManifest(availability, manifest, target)
+                if (isCurrent(version)) activateManifest(availability, manifest, target, version)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -282,7 +286,7 @@ class CatchupPlayerController(
 
     private fun loadManifest(target: Instant) {
         val availability = mutableState.value.availability ?: return
-        val version = nextRequestVersion()
+        val version = beginNetworkLoad()
         mutableState.value = mutableState.value.copy(
             playbackTime = target,
             nextAvailableStart = null,
@@ -292,7 +296,7 @@ class CatchupPlayerController(
         requestJob = scope.launch {
             try {
                 val manifest = repository.fetchManifest(currentChannel().id, target)
-                if (isCurrent(version)) activateManifest(availability, manifest, target)
+                if (isCurrent(version)) activateManifest(availability, manifest, target, version)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -301,7 +305,12 @@ class CatchupPlayerController(
         }
     }
 
-    private fun activateManifest(availability: CatchupRanges, manifest: CatchupManifest, requestedTime: Instant) {
+    private fun activateManifest(
+        availability: CatchupRanges,
+        manifest: CatchupManifest,
+        requestedTime: Instant,
+        version: Long,
+    ) {
         val blockIndex = manifest.blocks.indexOfFirst { requestedTime >= it.start && requestedTime < it.end }
         if (blockIndex < 0) {
             if (requestedTime >= manifest.latest) {
@@ -332,6 +341,7 @@ class CatchupPlayerController(
             errorMessage = null,
         )
         updateDisplayTime(requestedTime)
+        currentMediaVersion = version
         engine.prepare(block.url, positionMs)
     }
 
@@ -347,12 +357,14 @@ class CatchupPlayerController(
         )) {
             is CatchupBlockTransition.Next -> {
                 currentBlockIndex += 1
+                currentMediaVersion = null
                 mutableState.value = state.copy(
                     playbackTime = transition.block.start,
                     nextAvailableStart = null,
                     status = CatchupPlaybackStatus.LOADING,
                 )
                 updateDisplayTime(transition.block.start)
+                currentMediaVersion = requestVersion
                 engine.prepare(transition.block.url, 0L)
             }
             is CatchupBlockTransition.Gap -> {
@@ -371,6 +383,7 @@ class CatchupPlayerController(
         cancelPendingJob: Boolean = true,
     ) {
         invalidatePendingRequest(cancelPendingJob)
+        currentMediaVersion = null
         engine.pause()
         mutableState.value = state.copy(
             playbackTime = time,
@@ -386,6 +399,7 @@ class CatchupPlayerController(
         cancelPendingJob: Boolean = true,
     ) {
         invalidatePendingRequest(cancelPendingJob)
+        currentMediaVersion = null
         engine.pause()
         mutableState.value = state.copy(
             playbackTime = time,
@@ -400,6 +414,13 @@ class CatchupPlayerController(
         return requestVersion
     }
 
+    private fun beginNetworkLoad(): Long {
+        val version = nextRequestVersion()
+        if (currentMediaVersion != null) engine.pause()
+        currentMediaVersion = null
+        return version
+    }
+
     private fun invalidatePendingRequest(cancelPendingJob: Boolean) {
         requestVersion += 1
         if (cancelPendingJob) {
@@ -409,6 +430,9 @@ class CatchupPlayerController(
     }
 
     private fun isCurrent(version: Long): Boolean = !released && version == requestVersion
+
+    private fun canHandleCurrentMediaCallback(): Boolean =
+        !released && currentMediaVersion != null && currentMediaVersion == requestVersion
 
     private fun currentChannel(): Channel = channels[channelIndex]
 

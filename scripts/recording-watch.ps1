@@ -93,12 +93,22 @@ function Get-RecordingWatchState {
     param([Parameter(Mandatory)] [string]$StatePath)
 
     if (-not (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
-        return [pscustomobject]@{ Available = $false; Path = $null; Reason = "initial" }
+        return [pscustomobject]@{ Known = $false; Available = $null; Path = $null; Reason = "initial" }
     }
     try {
-        return Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+        $state = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+        $availability = $state.PSObject.Properties["Available"]
+        if ($null -eq $availability -or $availability.Value -isnot [bool]) { throw "State does not contain a boolean availability value." }
+        return [pscustomobject]@{
+            Known = $true
+            Available = $availability.Value
+            Path = if ($null -ne $state.PSObject.Properties["Path"]) { $state.Path } else { $null }
+            Reason = if ($null -ne $state.PSObject.Properties["Reason"]) { $state.Reason } else { $null }
+            LastFailure = if ($null -ne $state.PSObject.Properties["LastFailure"]) { $state.LastFailure } else { $null }
+            UpdatedAt = if ($null -ne $state.PSObject.Properties["UpdatedAt"]) { $state.UpdatedAt } else { $null }
+        }
     } catch {
-        return [pscustomobject]@{ Available = $false; Path = $null; Reason = "invalid-state" }
+        return [pscustomobject]@{ Known = $false; Available = $null; Path = $null; Reason = "invalid-state" }
     }
 }
 
@@ -400,17 +410,19 @@ function Invoke-RecordingWatchCycle {
     )
 
     $previous = Get-RecordingWatchState -StatePath $StatePath
+    $previousKnown = [bool]$previous.Known
     $wasAvailable = [bool]$previous.Available
     $isAvailable = [bool]$DirectoryStatus.Available
 
-    $transition = if ($isAvailable -and -not $wasAvailable) { "start" } elseif (-not $isAvailable -and $wasAvailable) { "stop" } else { $null }
+    $transition = if ($isAvailable -and (-not $previousKnown -or -not $wasAvailable)) { "start" } elseif (-not $isAvailable -and (-not $previousKnown -or $wasAvailable)) { "stop" } else { $null }
     if ($null -ne $transition) {
         try {
             if ($transition -eq "start") { & $Commands.Start } else { & $Commands.Stop }
         } catch {
             $failureState = [pscustomobject]@{
-                Available = $wasAvailable
-                Path = $previous.Path
+                Known = $false
+                Available = $null
+                Path = $DirectoryStatus.Path
                 Reason = "$transition failed: $($_.Exception.Message)"
                 LastFailure = $_.Exception.Message
                 UpdatedAt = [DateTime]::UtcNow.ToString("o")
@@ -421,6 +433,7 @@ function Invoke-RecordingWatchCycle {
     }
 
     $state = [pscustomobject]@{
+        Known = $true
         Available = $isAvailable
         Path = $DirectoryStatus.Path
         Reason = $DirectoryStatus.Reason

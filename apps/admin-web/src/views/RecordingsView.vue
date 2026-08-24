@@ -15,6 +15,7 @@ const serviceError = ref<string | null>(null)
 const loading = ref(false)
 const cleaning = ref(false)
 const selectedIds = ref<string[]>([])
+const cleanupCutoffLocal = ref('')
 const previewChannel = ref<RecordingChannelStatus | null>(null)
 const previewStart = ref<string | null>(null)
 const previewOpen = ref(false)
@@ -60,7 +61,45 @@ const capacityPercentage = computed(() => {
 })
 
 const selectedChannels = computed(() => channels.value.filter((channel) => selectedIds.value.includes(channel.channelId)))
-const cleanupCutoff = computed(() => selectedChannels.value.map((channel) => channel.latest).filter((value): value is string => value !== null).sort().at(-1) ?? null)
+const cleanupWindow = computed(() => {
+  const earliest = channels.value.map((channel) => channel.earliest).filter((value): value is string => value !== null)
+    .map((value) => new Date(value).getTime()).filter(Number.isFinite)
+  const latest = channels.value.map((channel) => channel.latest).filter((value): value is string => value !== null)
+    .map((value) => new Date(value).getTime()).filter(Number.isFinite)
+  if (!earliest.length || !latest.length) return null
+  return { earliest: Math.min(...earliest), latest: Math.max(...latest) }
+})
+
+function shanghaiLocalDateTime(value: string): string {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23', minute: '2-digit',
+  }).formatToParts(new Date(value)).filter((part) => part.type !== 'literal').map((part) => [part.type, part.value]))
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`
+}
+
+function utcForShanghaiLocal(value: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value)
+  if (!match) return null
+  const [year, month, day, hour, minute] = match.slice(1).map(Number)
+  const local = new Date(Date.UTC(year!, month! - 1, day!, hour!, minute!))
+  if (local.getUTCFullYear() !== year || local.getUTCMonth() !== month! - 1 || local.getUTCDate() !== day || local.getUTCHours() !== hour || local.getUTCMinutes() !== minute) return null
+  return new Date(local.getTime() - 8 * 60 * 60 * 1000).toISOString().replace('.000Z', 'Z')
+}
+
+const cleanupCutoff = computed(() => cleanupCutoffLocal.value ? utcForShanghaiLocal(cleanupCutoffLocal.value) : null)
+const cleanupCutoffError = computed(() => {
+  if (!cleanupCutoffLocal.value) return null
+  if (!cleanupCutoff.value) return '截止时间格式无效'
+  if (!cleanupWindow.value) return '暂无可清理的录像时间范围'
+  const cutoff = new Date(cleanupCutoff.value).getTime()
+  if (cutoff > Date.now()) return '截止时间不能晚于当前时间'
+  if (cutoff < cleanupWindow.value.earliest || cutoff > cleanupWindow.value.latest) return '截止时间须在可清理录像范围内'
+  return null
+})
+const hasCleanupScope = computed(() => selectedChannels.value.length > 0 || cleanupCutoff.value !== null)
+const cleanupDisabled = computed(() => cleaning.value || !hasCleanupScope.value || cleanupCutoffError.value !== null)
+const cleanupCutoffMin = computed(() => cleanupWindow.value ? shanghaiLocalDateTime(new Date(cleanupWindow.value.earliest).toISOString()) : '')
+const cleanupCutoffMax = computed(() => cleanupWindow.value ? shanghaiLocalDateTime(new Date(cleanupWindow.value.latest).toISOString()) : '')
 
 function refresh(): Promise<void> {
   if (refreshPromise) return refreshPromise
@@ -92,14 +131,18 @@ function toggleChannel(channelId: string, checked: boolean): void {
 }
 
 async function cleanup(): Promise<void> {
-  if (cleaning.value || !selectedChannels.value.length || !cleanupCutoff.value) return
+  if (cleanupDisabled.value) return
   const channelIds = selectedChannels.value.map((channel) => channel.channelId)
-  const names = selectedChannels.value.map((channel) => channel.name).join('、')
+  const names = selectedChannels.value.length ? selectedChannels.value.map((channel) => channel.name).join('、') : '全部已发布频道'
   const cutoff = cleanupCutoff.value
+  const payload = {
+    ...(channelIds.length ? { channelIds } : {}),
+    ...(cutoff ? { cutoff } : {}),
+  }
   cleaning.value = true
   try {
     try {
-      await ElMessageBox.confirm(`确认清理频道“${names}”在 ${cutoff} 之前的录像？`, '清理录像', {
+      await ElMessageBox.confirm(`确认清理以下录像？\n频道：${names}\n截止时间：${cutoff ? `${cleanupCutoffLocal.value.replace('T', ' ')}（中国标准时间）` : '未指定'}`, '清理录像', {
         type: 'warning', confirmButtonText: '确认清理', cancelButtonText: '取消',
       })
     } catch {
@@ -107,7 +150,7 @@ async function cleanup(): Promise<void> {
     }
     let result
     try {
-      result = await adminApi.cleanupRecordings({ channelIds, cutoff })
+      result = await adminApi.cleanupRecordings(payload)
     } catch (error) {
       ElMessage.error(cleanupErrorMessage(error))
       return
@@ -151,7 +194,14 @@ useVisiblePolling(refresh)
     </div>
 
     <section class="recording-table-section" v-loading="loading">
-      <div class="panel-title"><h2>频道录像</h2><span>时间以中国标准时间显示，灰色分钟不可播放。</span><el-tooltip content="清理所选频道的历史录像"><el-button type="danger" plain data-testid="cleanup-recordings" :loading="cleaning" :disabled="cleaning || selectedChannels.length === 0 || !cleanupCutoff" @click="cleanup"><el-icon><Delete /></el-icon>清理所选</el-button></el-tooltip></div>
+      <div class="panel-title recording-toolbar">
+        <div class="recording-toolbar-heading"><h2>频道录像</h2><span>时间以中国标准时间显示，灰色分钟不可播放。</span></div>
+        <div class="recording-cleanup-controls">
+          <label class="recording-cleanup-cutoff"><span>清理截止时间（中国标准时间）</span><input v-model="cleanupCutoffLocal" class="native-date-input" type="datetime-local" :min="cleanupCutoffMin" :max="cleanupCutoffMax" :disabled="!cleanupWindow" data-testid="cleanup-cutoff" /></label>
+          <small v-if="cleanupCutoffError" class="field-error" role="alert">{{ cleanupCutoffError }}</small>
+          <el-tooltip content="按选定频道、截止时间或两者清理历史录像"><el-button type="danger" plain data-testid="cleanup-recordings" :loading="cleaning" :disabled="cleanupDisabled" @click="cleanup"><el-icon><Delete /></el-icon>清理录像</el-button></el-tooltip>
+        </div>
+      </div>
       <div class="recording-table-scroll">
         <table class="recording-table" aria-label="频道录像状态">
           <thead><tr><th scope="col">频道</th><th scope="col">录像状态</th><th scope="col">可播放时长</th><th scope="col">时间选择</th><th scope="col">操作</th></tr></thead>
