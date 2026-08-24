@@ -158,12 +158,20 @@ class PublishService:
             await asyncio.gather(
                 *(self._stream_manager.activate(spec) for spec in changed_specs)
             )
-            await asyncio.gather(
+            production_characteristics = await asyncio.gather(
                 *(
                     self._stream_manager.wait_ready(
                         spec.output_path, READY_TIMEOUT_SECONDS
                     )
                     for spec in changed_specs
+                )
+            )
+            await asyncio.gather(
+                *(
+                    self._stream_manager.mark_hls_ready(spec, characteristics)
+                    for spec, characteristics in zip(
+                        changed_specs, production_characteristics, strict=True
+                    )
                 )
             )
 

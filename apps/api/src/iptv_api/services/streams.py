@@ -15,6 +15,7 @@ from iptv_api.dependencies import session_factory as default_session_factory
 from iptv_api.models import CurrentPublishedVersion, PublishedVersion, StreamRuntime
 from iptv_api.security import MASK, decrypt_source_secret
 from iptv_api.services.bounded_log import BoundedLineBuffer
+from iptv_api.services.hls_readiness import HlsCharacteristics, HlsReadinessProbe
 from iptv_api.services.mediamtx import MediaMtxClient
 from iptv_api.services.source_input import (
     SourceType,
@@ -178,6 +179,7 @@ class StreamManager:
         runtime_store: RuntimeStore | None = None,
         process_factory: ProcessFactory = _spawn_ffmpeg,
         sleep: Sleep = asyncio.sleep,
+        hls_readiness_probe: HlsReadinessProbe | None = None,
         output_base_url: str = "rtmp://mediamtx:1935",
         terminate_timeout_seconds: float = 5.0,
     ) -> None:
@@ -185,6 +187,7 @@ class StreamManager:
         self._runtime_store = runtime_store or DatabaseRuntimeStore()
         self._process_factory = process_factory
         self._sleep = sleep
+        self._hls_readiness_probe = hls_readiness_probe or HlsReadinessProbe()
         self._output_base_url = output_base_url.rstrip("/")
         self._terminate_timeout_seconds = terminate_timeout_seconds
         self._workers: dict[WorkerKey, _Worker] = {}
@@ -295,14 +298,40 @@ class StreamManager:
             for key in keys:
                 await self._stop_worker_locked(key)
 
-    async def wait_ready(self, path: str, timeout_seconds: int) -> None:
+    async def wait_ready(
+        self, path: str, timeout_seconds: int
+    ) -> HlsCharacteristics:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_seconds
         while loop.time() < deadline:
             if await asyncio.to_thread(self.media_client.path_ready, path):
-                return
-            await self._sleep(0.25)
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                return await self._hls_readiness_probe.wait(path, remaining)
+            await self._sleep(min(0.25, max(0.0, deadline - loop.time())))
         raise TimeoutError(f"媒体路径未在 {timeout_seconds} 秒内就绪")
+
+    async def mark_hls_ready(
+        self, spec: StreamSpec, characteristics: HlsCharacteristics
+    ) -> None:
+        await self._update(
+            spec.channel_id,
+            "running",
+            0,
+            None,
+            True,
+            health=StreamHealthUpdate(
+                processing_profile=spec.processing_profile,
+                output_video_codec=characteristics.video_codec,
+                output_audio_codec=characteristics.audio_codec,
+                width=characteristics.width,
+                height=characteristics.height,
+                frame_rate=characteristics.frame_rate,
+                bitrate_bps=characteristics.bitrate_bps,
+                hls_ready=True,
+            ),
+        )
 
     async def activate(self, spec: StreamSpec) -> None:
         await self._start(

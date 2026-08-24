@@ -20,6 +20,7 @@ from iptv_api.services.streams import (
     load_current_stream_specs,
     retry_delay,
 )
+from iptv_api.services.hls_readiness import HlsCharacteristics
 
 
 class FakeRuntimeStore:
@@ -130,6 +131,15 @@ class FakeMediaMtx:
         return True
 
 
+class FakeHlsReadiness:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, float]] = []
+
+    async def wait(self, path: str, timeout_seconds: float) -> HlsCharacteristics:
+        self.calls.append((path, timeout_seconds))
+        return HlsCharacteristics("h264", "aac", 1920, 1080, 25.0, 4_192_000)
+
+
 @pytest.fixture
 def stream_spec() -> StreamSpec:
     return StreamSpec(
@@ -226,6 +236,48 @@ def test_no_processing_profile_reencodes_or_overrides_video(
     assert "scale" not in " ".join(command)
     assert "-r" not in command
     assert "-b:v" not in command
+
+
+@pytest.mark.asyncio
+async def test_wait_ready_requires_mediamtx_path_then_decodable_hls() -> None:
+    hls = FakeHlsReadiness()
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=FakeRuntimeStore(),
+        hls_readiness_probe=hls,
+    )
+
+    result = await manager.wait_ready("/live/cctv1", 20)
+
+    assert result.video_codec == "h264"
+    assert len(hls.calls) == 1
+    assert hls.calls[0][0] == "/live/cctv1"
+    assert 0 < hls.calls[0][1] <= 20
+
+
+@pytest.mark.asyncio
+async def test_mark_hls_ready_persists_only_verified_output(stream_spec) -> None:
+    store = FakeRuntimeStore()
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        hls_readiness_probe=FakeHlsReadiness(),
+    )
+    characteristics = HlsCharacteristics(
+        "h264", "aac", 1920, 1080, 25.0, 4_192_000
+    )
+
+    await manager.mark_hls_ready(stream_spec, characteristics)
+
+    health = store.updates[-1]["health"]
+    assert store.updates[-1]["state"] == "running"
+    assert health.hls_ready is True
+    assert health.output_video_codec == "h264"
+    assert health.output_audio_codec == "aac"
+    assert health.width == 1920
+    assert health.height == 1080
+    assert health.frame_rate == 25.0
+    assert health.bitrate_bps == 4_192_000
 
 
 def test_audio_transcode_profile_normalizes_only_audio(

@@ -31,6 +31,7 @@ from iptv_api.services.publish import (
     get_publish_job,
 )
 from iptv_api.services.stream_profile import StreamCharacteristics
+from iptv_api.services.hls_readiness import HlsCharacteristics
 
 
 class BrokenRecordingCoordinator:
@@ -104,16 +105,25 @@ class FakeStreamManager:
         self.fail_path_prefix: str | None = None
         self.fail_stop_candidates = False
         self.fail_restore = False
+        self.verified_outputs: list[tuple[object, HlsCharacteristics]] = []
 
     async def start_candidate(self, job_id, spec) -> str:
         self.events.append(f"candidate:{spec.slug}")
         self.candidates.append((job_id, spec))
         return f"/_candidate/{job_id}/{spec.slug}"
 
-    async def wait_ready(self, path: str, timeout_seconds: int) -> None:
+    async def wait_ready(
+        self, path: str, timeout_seconds: int
+    ) -> HlsCharacteristics:
         self.ready_paths.append((path, timeout_seconds))
         if self.fail_path_prefix and path.startswith(self.fail_path_prefix):
             raise TimeoutError("候选流未就绪")
+        return HlsCharacteristics("h264", "aac", 1920, 1080, 25.0, 4_192_000)
+
+    async def mark_hls_ready(
+        self, spec, characteristics: HlsCharacteristics
+    ) -> None:
+        self.verified_outputs.append((spec, characteristics))
 
     async def activate(self, spec) -> None:
         self.events.append(f"activate:{spec.slug}")
@@ -303,6 +313,9 @@ async def test_publish_switches_only_after_candidate_and_production_are_ready(
         "activate:cctv1"
     )
     assert manager.stopped_candidates == [result.job_id]
+    assert len(manager.verified_outputs) == 1
+    assert manager.verified_outputs[0][0].slug == "cctv1"
+    assert manager.verified_outputs[0][1].audio_codec == "aac"
     assert hub.events == [{"type": "config_published", "version": result.version}]
     job = await get_publish_job(db_session, result.job_id)
     assert job is not None
