@@ -115,8 +115,8 @@ fun LiveTvScreen(
             factory = { viewContext ->
                 PlayerView(viewContext).apply {
                     useController = false
-                    // PlayerView defaults to SurfaceView (direct composition) — the cheapest choice for
-                    // several simultaneous players. Avoid TextureView, which copies via GPU and overheats.
+                    setKeepContentOnPlayerReset(true)
+                    // PlayerView defaults to SurfaceView, avoiding the extra GPU copy of TextureView.
                     player = activePlayer
                     keepScreenOn = true
                 }
