@@ -71,6 +71,7 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
         application = (LegacyIptvApplication) getApplication();
         playerView = (PlayerView) findViewById(R.id.live_player);
         playerView.setUseController(false);
+        playerView.setKeepContentOnPlayerReset(true);
         channelOsd = (TextView) findViewById(R.id.live_channel_osd);
         playbackStatus = (TextView) findViewById(R.id.live_status);
         numericOsd = (TextView) findViewById(R.id.live_numeric);
@@ -187,6 +188,11 @@ public final class LiveTvActivity extends Activity implements LegacyPlayerContro
     public void onDiagnostic(PlaybackDiagnostic diagnostic) {
         application.getRepository().reportPlaybackDiagnostic(diagnostic);
         diagnostics.setText(formatDiagnostic(diagnostic));
+    }
+
+    @Override
+    public void onPlayerChanged(com.google.android.exoplayer2.ExoPlayer player) {
+        playerView.setPlayer(player);
     }
 
     private void switchTo(int index) {
