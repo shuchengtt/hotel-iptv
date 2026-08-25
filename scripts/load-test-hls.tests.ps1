@@ -55,6 +55,22 @@ $invalidMetricAcceptance = Test-HlsAcceptance -ClientExitCode 0 -Samples @($inva
     -HostReceivedBytes 100000000 -ElapsedSeconds 60 -ActiveLinkBps 1000000000 `
     -RequiredContainerNames @("iptv-api-1")
 Assert-True ($invalidMetricAcceptance.passed -eq $false) "Invalid CPU or memory telemetry was accepted."
+$nonFiniteMetricSample = [pscustomobject]@{
+    containers = @([pscustomobject]@{ Name = "iptv-api-1"; CPUPerc = "NaN"; MemPerc = "-1%" })
+    restart_counts = $healthySample.restart_counts
+}
+$nonFiniteMetricAcceptance = Test-HlsAcceptance -ClientExitCode 0 -Samples @($nonFiniteMetricSample) `
+    -HostReceivedBytes 100000000 -ElapsedSeconds 60 -ActiveLinkBps 1000000000 `
+    -RequiredContainerNames @("iptv-api-1")
+Assert-True ($nonFiniteMetricAcceptance.passed -eq $false) "Non-finite or negative resource telemetry was accepted."
+$nullRestartSample = [pscustomobject]@{
+    containers = $healthySample.containers
+    restart_counts = [pscustomobject]@{ postgres = 0; mediamtx = 0; api = $null; nginx = 0 }
+}
+$nullRestartAcceptance = Test-HlsAcceptance -ClientExitCode 0 -Samples @($nullRestartSample) `
+    -HostReceivedBytes 100000000 -ElapsedSeconds 60 -ActiveLinkBps 1000000000 `
+    -RequiredRestartNames @("postgres", "mediamtx", "api", "nginx")
+Assert-True ($nullRestartAcceptance.passed -eq $false) "Null restart telemetry was accepted."
 $orderedRestartSample = [pscustomobject]@{
     containers = $healthySample.containers
     restart_counts = [ordered]@{ postgres = 0; mediamtx = 0; api = 0; nginx = 0 }

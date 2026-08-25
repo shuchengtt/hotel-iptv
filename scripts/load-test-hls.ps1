@@ -40,7 +40,12 @@ function Convert-PercentValue {
     if ($null -eq $Value) { return $null }
     $text = ([string]$Value).Trim().TrimEnd("%")
     $parsed = 0.0
-    if ([double]::TryParse($text, [ref]$parsed)) { return $parsed }
+    if (
+        [double]::TryParse($text, [ref]$parsed) -and
+        -not [double]::IsNaN($parsed) -and
+        -not [double]::IsInfinity($parsed) -and
+        $parsed -ge 0.0
+    ) { return $parsed }
     return $null
 }
 
@@ -81,8 +86,15 @@ function Test-HlsAcceptance {
         $restartEntries = @(Get-RestartCountEntries $sample.restart_counts)
         foreach ($property in $restartEntries) {
             [void]$observedRestartNames.Add([string]$property.Name)
-            if ([int]$property.Value -ne 0) {
-                $message = "Container $($property.Name) restart count is $($property.Value)."
+            $restartCount = 0
+            $validRestartCount = $null -ne $property.Value -and
+                [int]::TryParse(([string]$property.Value), [ref]$restartCount) -and
+                $restartCount -ge 0
+            if (-not $validRestartCount) {
+                $message = "Container $($property.Name) restart telemetry is invalid."
+                if (-not $issues.Contains($message)) { $issues.Add($message) }
+            } elseif ($restartCount -ne 0) {
+                $message = "Container $($property.Name) restart count is $restartCount."
                 if (-not $issues.Contains($message)) { $issues.Add($message) }
             }
         }
