@@ -34,8 +34,17 @@ def test_windows_lifecycle_scripts_preserve_volumes_and_probe_services() -> None
     assert " stop mediamtx api nginx" not in stop
     assert " down" not in stop
     assert "8080" in status and "8554" in status
+    assert "live-hls/live/cctv" in status and "HLS warm" in status
     assert "Read-Host" in dev and "-AsSecureString" in dev
     assert "ADMIN_BOOTSTRAP_PASSWORD" in dev and "finally" in dev
+
+
+def test_startup_guide_documents_hls_acceptance_commands() -> None:
+    guide = (workspace_root() / "docs/STARTUP_GUIDE.md").read_text(encoding="utf-8")
+    assert "verify-live-playback.ps1" in guide
+    assert "load-test-hls.ps1" in guide
+    assert "本地 HLS" in guide
+    assert "RTSP/TCP" in guide
 
 
 def test_api_image_tolerates_slow_dependency_downloads() -> None:
@@ -57,11 +66,38 @@ def test_api_has_external_egress_without_exposing_postgres() -> None:
     assert "  egress:" in network_definitions
 
 
-def test_hls_preview_uses_on_demand_remux_to_limit_resource_usage() -> None:
+def test_live_hls_is_kept_warm_for_immediate_terminal_playback() -> None:
     root = workspace_root()
     config = (root / "infra/mediamtx/mediamtx.yml").read_text(encoding="utf-8")
-    assert "hlsAlwaysRemux: false" in config
+    assert "hlsAlwaysRemux: true" in config
     assert "hlsVariant: fmp4" in config
+
+
+def test_only_core_compose_services_restart_unless_stopped() -> None:
+    compose = (workspace_root() / "compose.yaml").read_text(encoding="utf-8")
+
+    def service(name: str, next_name: str | None) -> str:
+        value = compose.split(f"  {name}:", 1)[1]
+        return value.split(
+            f"\n  {next_name}:" if next_name else "\nnetworks:", 1
+        )[0]
+
+    service_order = [
+        ("postgres", "mediamtx"),
+        ("mediamtx", "api"),
+        ("api", "rtsp-load-test"),
+        ("rtsp-load-test", "admin-web"),
+        ("admin-web", "migrate"),
+        ("migrate", "nginx"),
+        ("nginx", None),
+    ]
+    expected = {"postgres", "mediamtx", "api", "admin-web", "nginx"}
+    for name, next_name in service_order:
+        body = service(name, next_name)
+        if name in expected:
+            assert "restart: unless-stopped" in body
+        else:
+            assert "restart:" not in body
 
 
 def test_rtsp_load_test_uses_real_processes_and_mediamtx_api() -> None:

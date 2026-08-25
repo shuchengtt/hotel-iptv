@@ -19,7 +19,7 @@ public final class CompatibilityContractTest {
         assertTrue(gradle.contains("minSdk = 19"));
         assertTrue(gradle.contains("targetSdk = 28"));
         assertTrue(gradle.contains("versionCode = 2"));
-        assertTrue(gradle.contains("versionName = \"1.0.1-legacy-diagnostic\""));
+        assertTrue(gradle.contains("versionName = \"1.0.1-legacy\""));
         assertTrue(gradle.contains("enableV1Signing = true"));
         assertTrue(gradle.contains("enableV2Signing = true"));
         assertTrue(gradle.contains("disable += \"ExpiredTargetSdkVersion\""));
@@ -46,6 +46,11 @@ public final class CompatibilityContractTest {
         assertTrue(activity.contains("KEYCODE_INFO"));
         assertTrue(activity.contains("reportPlaybackDiagnostic"));
         assertTrue(layout.contains("@+id/live_diagnostics"));
+        assertTrue(layout.contains("app:keep_content_on_player_reset=\"true\""));
+        assertTrue(controller.contains("onPlayerChanged(ExoPlayer player)"));
+        assertTrue(controller.contains("setBufferDurationsMs(6000, 12000, 1500, 3000)"));
+        assertTrue(controller.contains("setBufferDurationsMs(3000, 8000, 1000, 2000)"));
+        assertFalse(controller.contains("libx264"));
     }
 
     private static String read(String path) throws Exception {

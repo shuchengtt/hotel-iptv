@@ -119,6 +119,11 @@ public final class ConfigJsonParser {
             if (!rtspValid && !hlsValid) {
                 throw new ConfigValidationException("频道 " + number + " 的播放地址无效");
             }
+            String preferredProtocol = value.optString("preferred_protocol", "hls");
+            if (!"hls".equals(preferredProtocol) && !"rtsp".equals(preferredProtocol)) {
+                throw new ConfigValidationException(
+                        "频道 " + number + " 的首选播放协议无效");
+            }
             String logoUrl = nullableText(value, "logo_url");
             validateHttpUrl(logoUrl, "频道 " + number + " 的台标地址无效");
             channels.add(new Channel(
@@ -129,7 +134,8 @@ public final class ConfigJsonParser {
                     value.optInt("sort_order", 0),
                     logoUrl,
                     rtspValid ? rtspUrl : null,
-                    hlsValid ? hlsUrl : null
+                    hlsValid ? hlsUrl : null,
+                    preferredProtocol
             ));
         }
         return channels;

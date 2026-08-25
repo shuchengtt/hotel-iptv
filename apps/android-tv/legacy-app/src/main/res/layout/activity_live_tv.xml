@@ -11,6 +11,7 @@
         android:layout_height="match_parent"
         android:focusable="true"
         android:keepScreenOn="true"
+        app:keep_content_on_player_reset="true"
         app:surface_type="surface_view" />
 
     <TextView

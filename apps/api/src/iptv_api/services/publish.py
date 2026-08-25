@@ -19,12 +19,18 @@ from iptv_api.models import (
 from iptv_api.config import Settings
 from iptv_api.schemas import build_published_snapshot
 from iptv_api.security import decrypt_source_secret
-from iptv_api.services.probe import ProbeError, SourceCredentials, SourceProbe
+from iptv_api.services.probe import (
+    ProbeError,
+    ProbeResult,
+    SourceCredentials,
+    SourceProbe,
+)
 from iptv_api.services.source_input import (
     published_multicast_source_url,
     published_source_mode,
 )
 from iptv_api.services.streams import SourceType, StreamManager, StreamSpec
+from iptv_api.services.stream_profile import ProcessingProfile
 from iptv_api.services.vod_media import VodMediaError, safe_vod_media_path
 
 
@@ -115,15 +121,21 @@ class PublishService:
                 public_payload=snapshot.public_payload,
                 private_source_payload_encrypted=snapshot.private_source_payload,
             )
-            self._session.add(candidate)
-            await self._session.flush()
             _validate_vod_files(candidate.public_payload, self._vod_dir)
 
+            _initialize_probe_metadata(candidate, previous)
             new_specs = _stream_specs(candidate)
             changed_specs = _changed_specs(old_specs, new_specs)
             changed_ids = {spec.channel_id for spec in changed_specs}
-            await self._probe_all(candidate, changed_ids)
+            probe_results = await self._probe_all(candidate, changed_ids)
+            _apply_probe_results(candidate, probe_results)
+            new_specs = _stream_specs(candidate)
+            changed_specs = [
+                spec for spec in new_specs if spec.channel_id in changed_ids
+            ]
             removed_ids = _removed_channel_ids(old_specs, new_specs)
+            self._session.add(candidate)
+            await self._session.flush()
 
             runtime_started = bool(changed_specs or removed_ids)
             candidate_paths = await asyncio.gather(
@@ -146,12 +158,20 @@ class PublishService:
             await asyncio.gather(
                 *(self._stream_manager.activate(spec) for spec in changed_specs)
             )
-            await asyncio.gather(
+            production_characteristics = await asyncio.gather(
                 *(
                     self._stream_manager.wait_ready(
                         spec.output_path, READY_TIMEOUT_SECONDS
                     )
                     for spec in changed_specs
+                )
+            )
+            await asyncio.gather(
+                *(
+                    self._stream_manager.mark_hls_ready(spec, characteristics)
+                    for spec, characteristics in zip(
+                        changed_specs, production_characteristics, strict=True
+                    )
                 )
             )
 
@@ -231,19 +251,25 @@ class PublishService:
 
     async def _probe_all(
         self, candidate: PublishedVersion, channel_ids: set[UUID]
-    ) -> None:
+    ) -> dict[UUID, ProbeResult]:
+        sources = _source_credentials(candidate, channel_ids)
         results = await asyncio.gather(
             *(
                 asyncio.to_thread(self._source_probe.probe, source)
-                for source in _source_credentials(candidate, channel_ids)
+                for _, source in sources
             )
         )
-        for result in results:
+        by_channel: dict[UUID, ProbeResult] = {}
+        for (channel_id, _), result in zip(sources, results, strict=True):
             if not result.compatible:
                 raise PublishError(
-                    "直播源编码不兼容，视频需为 H.264/H.265，"
-                    "音频需为 AAC（当前为只转封装模式）"
+                    "直播源编码或时序不兼容，视频需为 H.264，"
+                    "音频需为 AAC、MP2 或 AC3"
                 )
+            if result.processing_profile is None:
+                raise PublishError("直播源未生成可执行处理模式")
+            by_channel[channel_id] = result
+        return by_channel
 
     async def _set_current(self, candidate: PublishedVersion) -> None:
         pointer = await self._session.scalar(
@@ -369,6 +395,7 @@ def _stream_specs(version: PublishedVersion) -> list[StreamSpec]:
                 source_username=source.source_username,
                 source_password=source.source_password,
                 output_path=_required_text(public, "media_path"),
+                processing_profile=_processing_profile(private),
             )
         )
     return specs
@@ -376,8 +403,8 @@ def _stream_specs(version: PublishedVersion) -> list[StreamSpec]:
 
 def _source_credentials(
     version: PublishedVersion, channel_ids: set[UUID]
-) -> list[SourceCredentials]:
-    credentials: list[SourceCredentials] = []
+) -> list[tuple[UUID, SourceCredentials]]:
+    credentials: list[tuple[UUID, SourceCredentials]] = []
     for private in _private_channels(version):
         channel_id = UUID(_required_text(private, "id"))
         if channel_id not in channel_ids:
@@ -392,31 +419,107 @@ def _source_credentials(
             except ValueError as exc:
                 raise PublishError(str(exc)) from exc
             credentials.append(
-                SourceCredentials(
-                    source_type="udp_multicast",
-                    source_url=source_url,
-                    source_username=None,
-                    source_password_encrypted=None,
-                    source_headers_encrypted={},
+                (
+                    channel_id,
+                    SourceCredentials(
+                        source_type="udp_multicast",
+                        source_url=source_url,
+                        source_username=None,
+                        source_password_encrypted=None,
+                        source_headers_encrypted={},
+                    ),
                 )
             )
             continue
         source_type = _unicast_source_type(private)
         headers = _encrypted_headers(private)
         credentials.append(
-            SourceCredentials(
-                source_type=source_type,
-                source_url=_source_url(private),
-                source_username=_optional_text(private.get("source_username")),
-                source_password_encrypted=_optional_text(
-                    private.get("source_password_encrypted")
+            (
+                channel_id,
+                SourceCredentials(
+                    source_type=source_type,
+                    source_url=_source_url(private),
+                    source_username=_optional_text(private.get("source_username")),
+                    source_password_encrypted=_optional_text(
+                        private.get("source_password_encrypted")
+                    ),
+                    source_headers_encrypted={
+                        str(key): str(value) for key, value in headers.items()
+                    },
                 ),
-                source_headers_encrypted={
-                    str(key): str(value) for key, value in headers.items()
-                },
             )
         )
     return credentials
+
+
+def _initialize_probe_metadata(
+    candidate: PublishedVersion, previous: PublishedVersion | None
+) -> None:
+    previous_by_id = (
+        {
+            _required_text(channel, "id"): channel
+            for channel in _private_channels(previous)
+        }
+        if previous is not None
+        else {}
+    )
+    channels: list[dict[str, object]] = []
+    for channel in _private_channels(candidate):
+        value = dict(channel)
+        previous_channel = previous_by_id.get(_required_text(channel, "id"))
+        if previous_channel is None:
+            value["processing_profile"] = "copy"
+        else:
+            value["processing_profile"] = _processing_profile(previous_channel)
+            characteristics = previous_channel.get("probe_characteristics")
+            if isinstance(characteristics, Mapping):
+                value["probe_characteristics"] = dict(characteristics)
+        channels.append(value)
+    candidate.private_source_payload_encrypted = {
+        **candidate.private_source_payload_encrypted,
+        "channels": channels,
+    }
+
+
+def _apply_probe_results(
+    candidate: PublishedVersion, results: Mapping[UUID, ProbeResult]
+) -> None:
+    channels: list[dict[str, object]] = []
+    for channel in _private_channels(candidate):
+        value = dict(channel)
+        result = results.get(UUID(_required_text(channel, "id")))
+        if result is not None:
+            profile = result.processing_profile
+            if profile is None:
+                raise PublishError("直播源未生成可执行处理模式")
+            characteristics = result.characteristics
+            value["processing_profile"] = profile
+            value["probe_characteristics"] = {
+                "video_codec": characteristics.video_codec,
+                "audio_codec": characteristics.audio_codec,
+                "video_profile": characteristics.video_profile,
+                "video_level": characteristics.video_level,
+                "pixel_format": characteristics.pixel_format,
+                "width": characteristics.width,
+                "height": characteristics.height,
+                "frame_rate": characteristics.frame_rate,
+                "bitrate_bps": result.bitrate_bps,
+                "video_bitrate_bps": characteristics.video_bitrate_bps,
+                "audio_sample_rate": characteristics.audio_sample_rate,
+                "audio_channels": characteristics.audio_channels,
+                "audio_bitrate_bps": characteristics.audio_bitrate_bps,
+                "gop_seconds": characteristics.gop_seconds,
+                "av_offset_ms": characteristics.av_offset_ms,
+                "timestamp_discontinuities": (
+                    characteristics.timestamp_discontinuities
+                ),
+                "decode_errors": characteristics.decode_errors,
+            }
+        channels.append(value)
+    candidate.private_source_payload_encrypted = {
+        **candidate.private_source_payload_encrypted,
+        "channels": channels,
+    }
 
 
 def _selected_source(private: Mapping[str, object]) -> _ResolvedSource:
@@ -518,6 +621,13 @@ def _optional_text(value: object) -> str | None:
     if not isinstance(value, str):
         raise PublishError("发布快照中的可选文本字段无效")
     return value
+
+
+def _processing_profile(payload: Mapping[str, object]) -> ProcessingProfile:
+    value = payload.get("processing_profile", "copy")
+    if value not in {"copy", "audio_transcode", "audio_resync"}:
+        raise PublishError("发布快照中的直播处理模式无效")
+    return cast(ProcessingProfile, value)
 
 
 def _source_url(payload: Mapping[str, object]) -> str:

@@ -11,7 +11,7 @@ const summary = {
   rtspSessions: { total: 100, publishers: 8, readers: 92 }, aggregateBitrateBps: 400_000_000,
   terminals: { total: 100, online: 96 }, recentErrors: [], generatedAt: '2026-08-13T10:00:00+08:00',
 }
-const streams = [{ channelId: 'channel-1', number: 1, name: 'CCTV-1', mediaPath: '/live/cctv-1', state: 'reconnecting', retryCount: 3, lastError: 'rtsp://admin:password@camera.local/live?token=secret 连接失败', lastStartedAt: '2026-08-13T10:00:00+08:00', pathReady: false, publishers: 1, readers: 12 }]
+const streams = [{ channelId: 'channel-1', number: 1, name: 'CCTV-1', mediaPath: '/live/cctv-1', state: 'reconnecting', retryCount: 3, lastError: 'rtsp://admin:password@camera.local/live?token=secret 连接失败', lastStartedAt: '2026-08-13T10:00:00+08:00', pathReady: false, publishers: 1, readers: 12, processingProfile: 'copy', inputVideoCodec: 'h264', inputAudioCodec: 'aac', outputVideoCodec: 'h264', outputAudioCodec: 'aac', width: 1920, height: 1080, frameRate: 25, bitrateBps: 4_128_000, gopSeconds: 2.4, avOffsetMs: 140, hlsReady: false, recentLog: '[mpegts] DTS out of order' }]
 
 describe('DashboardView', () => {
   beforeEach(() => {
@@ -31,6 +31,20 @@ describe('DashboardView', () => {
     expect(wrapper.text()).toContain('连接失败')
     expect(wrapper.text()).not.toContain('password')
     expect(wrapper.text()).not.toContain('secret')
+    expect(wrapper.text()).toContain('1920 × 1080 · H.264/AAC · 原码转封装')
+    wrapper.unmount()
+  })
+
+  it('opens one stream detail drawer with bounded FFmpeg evidence', async () => {
+    const wrapper = mount(DashboardView, { global: { plugins: [ElementPlus] }, attachTo: document.body })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="stream-detail-channel-1"]').trigger('click')
+    await flushPromises()
+
+    expect(document.body.textContent).toContain('FFmpeg 最近日志')
+    expect(document.body.textContent).toContain('DTS out of order')
+    expect(document.body.textContent).toContain('音画同步偏差 140 ms')
     wrapper.unmount()
   })
 

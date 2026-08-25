@@ -11,7 +11,7 @@ android {
         minSdk = 19
         targetSdk = 28
         versionCode = 2
-        versionName = "1.0.1-legacy-diagnostic"
+        versionName = "1.0.1-legacy"
     }
 
     signingConfigs.getByName("debug") {

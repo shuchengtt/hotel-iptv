@@ -9,9 +9,16 @@ public final class Channel {
     private final String logoUrl;
     private final String rtspUrl;
     private final String hlsUrl;
+    private final String preferredProtocol;
 
     public Channel(String id, int number, String name, String slug, int sortOrder,
                    String logoUrl, String rtspUrl, String hlsUrl) {
+        this(id, number, name, slug, sortOrder, logoUrl, rtspUrl, hlsUrl, "hls");
+    }
+
+    public Channel(String id, int number, String name, String slug, int sortOrder,
+                   String logoUrl, String rtspUrl, String hlsUrl,
+                   String preferredProtocol) {
         this.id = id;
         this.number = number;
         this.name = name;
@@ -20,6 +27,7 @@ public final class Channel {
         this.logoUrl = logoUrl;
         this.rtspUrl = rtspUrl;
         this.hlsUrl = hlsUrl;
+        this.preferredProtocol = preferredProtocol;
     }
 
     public String getId() { return id; }
@@ -30,4 +38,5 @@ public final class Channel {
     public String getLogoUrl() { return logoUrl; }
     public String getRtspUrl() { return rtspUrl; }
     public String getHlsUrl() { return hlsUrl; }
+    public String getPreferredProtocol() { return preferredProtocol; }
 }

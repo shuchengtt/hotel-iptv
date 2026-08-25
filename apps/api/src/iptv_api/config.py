@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     source_encryption_key: str = "9A8jwQfpBthp8_FTYtTeY2U72qgpPFQszuumMo7Sehs="
     public_rtsp_host: str = ""
     public_rtsp_port: int = 8554
-    public_hls_port: int = 8888
+    public_hls_port: int = 8080
     mediamtx_api_url: str = "http://mediamtx:9997"
     recorder_mediamtx_api_url: str = "http://recorder-mediamtx:9997/v3"
     recorder_playback_url: str = "http://recorder-mediamtx:9996"

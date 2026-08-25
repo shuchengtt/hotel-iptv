@@ -14,34 +14,71 @@ from iptv_api.models import (
 from iptv_api.security import encrypt_source_secret
 from iptv_api.services.streams import (
     DatabaseRuntimeStore,
+    StreamHealthUpdate,
     StreamManager,
     StreamSpec,
     load_current_stream_specs,
     retry_delay,
 )
+from iptv_api.services.hls_readiness import HlsCharacteristics
 
 
 class FakeRuntimeStore:
     def __init__(self) -> None:
         self.updates: list[dict] = []
 
-    async def update(self, channel_id, state, retry_count, last_error=None) -> None:
+    async def update(
+        self, channel_id, state, retry_count, last_error=None, *, health=None
+    ) -> None:
         self.updates.append(
             {
                 "channel_id": channel_id,
                 "state": state,
                 "retry_count": retry_count,
                 "last_error": last_error,
+                "health": health,
             }
         )
 
 
+class FakeStderr:
+    def __init__(self, lines: list[bytes] | None = None) -> None:
+        self.lines = list(lines or [])
+
+    async def readline(self) -> bytes:
+        await asyncio.sleep(0)
+        return self.lines.pop(0) if self.lines else b""
+
+
+class BlockingStderr:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.cancelled = False
+
+    async def readline(self) -> bytes:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        raise AssertionError("unreachable")
+
+
 class FakeProcess:
-    def __init__(self, *, return_code: int | None = None, stop_on_terminate: bool = True):
+    def __init__(
+        self,
+        *,
+        return_code: int | None = None,
+        stop_on_terminate: bool = True,
+        stderr_lines: list[bytes] | None = None,
+        stderr: FakeStderr | BlockingStderr | None = None,
+    ):
         self.returncode = return_code
         self.stop_on_terminate = stop_on_terminate
         self.terminated = False
         self.killed = False
+        self.stderr = stderr or FakeStderr(stderr_lines)
         self._finished = asyncio.Event()
         if return_code is not None:
             self._finished.set()
@@ -94,6 +131,15 @@ class FakeMediaMtx:
         return True
 
 
+class FakeHlsReadiness:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, float]] = []
+
+    async def wait(self, path: str, timeout_seconds: float) -> HlsCharacteristics:
+        self.calls.append((path, timeout_seconds))
+        return HlsCharacteristics("h264", "aac", 1920, 1080, 25.0, 4_192_000)
+
+
 @pytest.fixture
 def stream_spec() -> StreamSpec:
     return StreamSpec(
@@ -106,6 +152,10 @@ def stream_spec() -> StreamSpec:
         source_password=None,
         output_path="/live/cctv1",
     )
+
+
+def test_stream_spec_defaults_historical_snapshots_to_copy(stream_spec) -> None:
+    assert stream_spec.processing_profile == "copy"
 
 
 @pytest.fixture
@@ -121,7 +171,8 @@ def test_command_remuxes_without_reencoding_to_internal_rtmp(
 ) -> None:
     command = stream_manager.build_command(stream_spec, "/live/cctv1")
 
-    assert command[command.index("-c") + 1] == "copy"
+    assert command[command.index("-c:v") + 1] == "copy"
+    assert command[command.index("-c:a") + 1] == "copy"
     assert command[command.index("-fflags") + 1] == "+genpts+discardcorrupt"
     assert "libx264" not in command
     assert "aac" not in command
@@ -143,7 +194,7 @@ def test_command_supports_each_input_type(
         replace(stream_spec, source_type=source_type), "/live/cctv1"
     )
 
-    assert command[command.index("-c") + 1] == "copy"
+    assert command[command.index("-c:v") + 1] == "copy"
     assert command[-1] == "rtmp://mediamtx:1935/live/cctv1"
 
 
@@ -166,10 +217,244 @@ def test_command_remuxes_udp_multicast_without_unicast_options(
     command = stream_manager.build_command(multicast_spec, "/live/cctv1")
 
     assert command[command.index("-i") + 1] == source_url
-    assert command[command.index("-c") + 1] == "copy"
+    assert command[command.index("-c:v") + 1] == "copy"
     assert "-rtsp_transport" not in command
     assert "-reconnect" not in command
     assert "-headers" not in command
+
+
+@pytest.mark.parametrize("profile", ["copy", "audio_transcode", "audio_resync"])
+def test_no_processing_profile_reencodes_or_overrides_video(
+    stream_manager, stream_spec, profile
+) -> None:
+    command = stream_manager.build_command(
+        replace(stream_spec, processing_profile=profile), "/live/cctv1"
+    )
+
+    assert command[command.index("-c:v") + 1] == "copy"
+    assert "libx264" not in command
+    assert "scale" not in " ".join(command)
+    assert "-r" not in command
+    assert "-b:v" not in command
+
+
+@pytest.mark.asyncio
+async def test_wait_ready_requires_mediamtx_path_then_decodable_hls() -> None:
+    hls = FakeHlsReadiness()
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=FakeRuntimeStore(),
+        hls_readiness_probe=hls,
+    )
+
+    result = await manager.wait_ready("/live/cctv1", 20)
+
+    assert result.video_codec == "h264"
+    assert len(hls.calls) == 1
+    assert hls.calls[0][0] == "/live/cctv1"
+    assert 0 < hls.calls[0][1] <= 20
+
+
+@pytest.mark.asyncio
+async def test_mark_hls_ready_persists_only_verified_output(stream_spec) -> None:
+    store = FakeRuntimeStore()
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        hls_readiness_probe=FakeHlsReadiness(),
+    )
+    characteristics = HlsCharacteristics(
+        "h264", "aac", 1920, 1080, 25.0, 4_192_000
+    )
+
+    await manager.mark_hls_ready(stream_spec, characteristics)
+
+    health = store.updates[-1]["health"]
+    assert store.updates[-1]["state"] == "running"
+    assert health.hls_ready is True
+    assert health.output_video_codec == "h264"
+    assert health.output_audio_codec == "aac"
+    assert health.width == 1920
+    assert health.height == 1080
+    assert health.frame_rate == 25.0
+    assert health.bitrate_bps == 4_192_000
+
+
+@pytest.mark.asyncio
+async def test_restore_marks_each_decodable_hls_output_ready(stream_spec) -> None:
+    process = FakeProcess()
+    store = FakeRuntimeStore()
+    hls = FakeHlsReadiness()
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        process_factory=FakeProcessFactory([process]),
+        hls_readiness_probe=hls,
+    )
+    restored = replace(
+        stream_spec,
+        input_video_codec="h264",
+        input_audio_codec="mp2",
+        gop_seconds=2.0,
+        av_offset_ms=40,
+    )
+
+    await manager.restore([restored])
+
+    await _eventually(
+        lambda: any(
+            item["health"] is not None and item["health"].hls_ready is True
+            for item in store.updates
+        )
+    )
+    assert [call[0] for call in hls.calls] == ["/live/cctv1"]
+    health = next(
+        item["health"]
+        for item in reversed(store.updates)
+        if item["health"] is not None and item["health"].hls_ready is True
+    )
+    assert health.hls_ready is True
+    assert health.input_video_codec == "h264"
+    assert health.input_audio_codec == "mp2"
+    assert health.output_video_codec == "h264"
+    assert health.output_audio_codec == "aac"
+    assert health.gop_seconds == 2.0
+    assert health.av_offset_ms == 40
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_live_worker_retries_hls_health_after_restore_race(stream_spec) -> None:
+    class FlakyHlsReadiness:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.ready = asyncio.Event()
+
+        async def wait(self, path: str, timeout_seconds: float) -> HlsCharacteristics:
+            self.calls += 1
+            if self.calls == 1:
+                raise TimeoutError("stale HLS muxer disappeared")
+            self.ready.set()
+            return HlsCharacteristics("h264", "aac", 1920, 1080, 25.0, 4_192_000)
+
+    async def fast_sleep(_: float) -> None:
+        await asyncio.sleep(0)
+
+    store = FakeRuntimeStore()
+    hls = FlakyHlsReadiness()
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        process_factory=FakeProcessFactory([FakeProcess()]),
+        hls_readiness_probe=hls,
+        sleep=fast_sleep,
+    )
+
+    await manager.activate(stream_spec)
+    await asyncio.wait_for(hls.ready.wait(), timeout=1)
+    assert any(
+        item["health"] is not None and item["health"].hls_ready is True
+        for item in store.updates
+    )
+
+    assert hls.calls == 2
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_live_worker_restarts_process_when_ready_hls_stops_advancing(
+    stream_spec,
+) -> None:
+    class StalledHlsReadiness:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.fourth_call = asyncio.Event()
+
+        async def wait(self, path: str, timeout_seconds: float) -> HlsCharacteristics:
+            self.calls += 1
+            if self.calls >= 4:
+                self.fourth_call.set()
+            return HlsCharacteristics(
+                "h264", "aac", 1920, 1080, 25.0, 4_192_000,
+                sample_signature="frozen-sample",
+            )
+
+    async def fast_sleep(_: float) -> None:
+        await asyncio.sleep(0)
+
+    stalled_process = FakeProcess(stop_on_terminate=False)
+    replacement_process = FakeProcess()
+    store = FakeRuntimeStore()
+    hls = StalledHlsReadiness()
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        process_factory=FakeProcessFactory([stalled_process, replacement_process]),
+        hls_readiness_probe=hls,
+        sleep=fast_sleep,
+        terminate_timeout_seconds=0.01,
+    )
+
+    await manager.activate(stream_spec)
+    try:
+        await asyncio.wait_for(hls.fourth_call.wait(), timeout=1)
+        await _eventually(lambda: stalled_process.terminated, attempts=1000)
+        await asyncio.wait_for(stalled_process._finished.wait(), timeout=1)
+        await _eventually(
+            lambda: len(manager._process_factory.commands) == 2,
+            attempts=1000,
+        )
+
+        assert hls.calls >= 4
+        assert stalled_process.killed is True
+        assert any(
+            item["health"] is not None and item["health"].hls_ready is False
+            for item in store.updates
+        )
+    finally:
+        await manager.shutdown()
+
+
+def test_audio_transcode_profile_normalizes_only_audio(
+    stream_manager, stream_spec
+) -> None:
+    command = stream_manager.build_command(
+        replace(stream_spec, processing_profile="audio_transcode"),
+        "/live/cctv1",
+    )
+
+    assert command[command.index("-c:v") + 1] == "copy"
+    assert command[command.index("-c:a") + 1] == "aac"
+    assert command[command.index("-ar") + 1] == "48000"
+    assert command[command.index("-ac") + 1] == "2"
+    assert command[command.index("-b:a") + 1] == "192k"
+    assert "-af" not in command
+
+
+def test_audio_resync_profile_normalizes_and_resamples_audio(
+    stream_manager, stream_spec
+) -> None:
+    command = stream_manager.build_command(
+        replace(stream_spec, processing_profile="audio_resync"),
+        "/live/cctv1",
+    )
+
+    assert command[command.index("-c:v") + 1] == "copy"
+    assert command[command.index("-c:a") + 1] == "aac"
+    assert command[command.index("-af") + 1] == (
+        "aresample=async=1:first_pts=0"
+    )
+    assert command[command.index("-ar") + 1] == "48000"
+    assert command[command.index("-ac") + 1] == "2"
+    assert command[command.index("-b:a") + 1] == "192k"
+
+
+def test_unknown_processing_profile_is_rejected(stream_manager, stream_spec) -> None:
+    with pytest.raises(ValueError, match="处理模式"):
+        stream_manager.build_command(
+            replace(stream_spec, processing_profile="invalid"),  # type: ignore[arg-type]
+            "/live/cctv1",
+        )
 
 
 @pytest.mark.parametrize("source_type", ["hls", "http_stream"])
@@ -285,6 +570,50 @@ async def test_child_exit_reconnects_without_creating_two_live_children(
 
 
 @pytest.mark.asyncio
+async def test_ffmpeg_stderr_is_drained_and_latest_safe_excerpt_is_persisted(
+    stream_spec,
+) -> None:
+    secret_line = (
+        b"open rtsp://viewer:password@source.example/live?token=query-secret\n"
+    )
+    noisy_lines = [f"warning {index}\n".encode() for index in range(150)]
+    first = FakeProcess(
+        return_code=7,
+        stderr_lines=[*noisy_lines, secret_line],
+    )
+    second = FakeProcess()
+    factory = FakeProcessFactory([first, second])
+    store = FakeRuntimeStore()
+
+    async def immediate_sleep(_: float) -> None:
+        return None
+
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        process_factory=factory,
+        sleep=immediate_sleep,
+    )
+
+    await manager.activate(stream_spec)
+    await _eventually(lambda: len(factory.commands) == 2, attempts=400)
+    reconnect = next(item for item in store.updates if item["state"] == "reconnecting")
+    health = reconnect["health"]
+
+    assert health is not None
+    assert health.recent_log is not None
+    assert "warning 149" in health.recent_log
+    assert "warning 0" not in health.recent_log
+    assert "viewer" not in health.recent_log
+    assert "password" not in health.recent_log
+    assert "query-secret" not in health.recent_log
+    assert health.return_code == 7
+    assert len(health.recent_log.encode("utf-8")) <= 16_384
+
+    await asyncio.wait_for(manager.shutdown(), timeout=0.2)
+
+
+@pytest.mark.asyncio
 async def test_same_job_can_run_one_candidate_per_channel(stream_spec) -> None:
     job_id = uuid4()
     second_spec = replace(stream_spec, channel_id=uuid4(), slug="cctv2")
@@ -378,14 +707,45 @@ async def test_concurrent_replacement_for_same_worker_key_leaves_one_child(
 
 
 @pytest.mark.asyncio
+async def test_replacement_and_shutdown_join_blocked_stderr_tasks(stream_spec) -> None:
+    first_stderr = BlockingStderr()
+    second_stderr = BlockingStderr()
+    first_process = FakeProcess(stderr=first_stderr)
+    second_process = FakeProcess(stderr=second_stderr)
+    factory = FakeProcessFactory([first_process, second_process])
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=FakeRuntimeStore(),
+        process_factory=factory,
+    )
+
+    await manager.activate(stream_spec)
+    await asyncio.wait_for(first_stderr.started.wait(), timeout=0.1)
+
+    await manager.activate(stream_spec)
+    await asyncio.wait_for(second_stderr.started.wait(), timeout=0.1)
+
+    assert first_stderr.cancelled is True
+    assert first_process.terminated is True
+    assert second_process.returncode is None
+
+    await manager.shutdown()
+
+    assert second_stderr.cancelled is True
+    assert second_process.terminated is True
+
+
+@pytest.mark.asyncio
 async def test_runtime_store_failure_does_not_stop_reconnection_or_orphan_child(
     stream_spec,
 ) -> None:
     class FailingRuntimeStore(FakeRuntimeStore):
         async def update(
-            self, channel_id, state, retry_count, last_error=None
+            self, channel_id, state, retry_count, last_error=None, *, health=None
         ) -> None:
-            await super().update(channel_id, state, retry_count, last_error)
+            await super().update(
+                channel_id, state, retry_count, last_error, health=health
+            )
             if state in {"running", "reconnecting"}:
                 raise RuntimeError("database unavailable")
 
@@ -492,7 +852,29 @@ async def test_database_runtime_store_persists_state(db_session) -> None:
     await db_session.commit()
     store = DatabaseRuntimeStore()
 
-    await store.update(channel_id, "reconnecting", 3, "upstream exited with code 7")
+    health = StreamHealthUpdate(
+        processing_profile="audio_transcode",
+        input_video_codec="h264",
+        input_audio_codec="mp2",
+        output_video_codec="h264",
+        output_audio_codec="aac",
+        width=1920,
+        height=1080,
+        frame_rate=25.0,
+        bitrate_bps=4_000_000,
+        gop_seconds=2.0,
+        av_offset_ms=40,
+        hls_ready=True,
+        recent_log="safe warning",
+        return_code=7,
+    )
+    await store.update(
+        channel_id,
+        "reconnecting",
+        3,
+        "upstream exited with code 7",
+        health=health,
+    )
 
     db_session.expire_all()
     runtime = await db_session.scalar(
@@ -502,6 +884,33 @@ async def test_database_runtime_store_persists_state(db_session) -> None:
     assert runtime.state == "reconnecting"
     assert runtime.retry_count == 3
     assert runtime.last_error == "upstream exited with code 7"
+    assert runtime.processing_profile == "audio_transcode"
+    assert runtime.input_video_codec == "h264"
+    assert runtime.input_audio_codec == "mp2"
+    assert runtime.output_video_codec == "h264"
+    assert runtime.output_audio_codec == "aac"
+    assert runtime.width == 1920
+    assert runtime.height == 1080
+    assert runtime.frame_rate == 25.0
+    assert runtime.bitrate_bps == 4_000_000
+    assert runtime.gop_seconds == 2.0
+    assert runtime.av_offset_ms == 40
+    assert runtime.hls_ready is True
+    assert runtime.recent_log == "safe warning"
+
+    await store.update(
+        channel_id,
+        "reconnecting",
+        4,
+        "upstream exited with code 8",
+        health=StreamHealthUpdate(recent_log=None, return_code=8),
+    )
+    db_session.expire_all()
+    runtime = await db_session.scalar(
+        select(StreamRuntime).where(StreamRuntime.channel_id == channel_id)
+    )
+    assert runtime is not None
+    assert runtime.recent_log is None
 
     await db_session.delete(runtime)
     await db_session.commit()
@@ -538,6 +947,13 @@ async def test_load_current_stream_specs_decrypts_private_snapshot(db_session) -
                     "source_headers_encrypted": {
                         "X-Hotel": encrypt_source_secret("demo")
                     },
+                    "processing_profile": "audio_transcode",
+                    "probe_characteristics": {
+                        "video_codec": "h264",
+                        "audio_codec": "mp2",
+                        "gop_seconds": 2.0,
+                        "av_offset_ms": 40,
+                    },
                 }
             ]
         },
@@ -559,6 +975,11 @@ async def test_load_current_stream_specs_decrypts_private_snapshot(db_session) -
             source_username="viewer",
             source_password="password",
             output_path="/live/cctv1",
+            processing_profile="audio_transcode",
+            input_video_codec="h264",
+            input_audio_codec="mp2",
+            gop_seconds=2.0,
+            av_offset_ms=40,
         )
     ]
 
@@ -605,6 +1026,7 @@ async def test_load_current_stream_specs_accepts_legacy_plaintext_url(
 
     assert specs[0].source_url == "rtsp://legacy.example/live"
     assert specs[0].source_type == "rtsp"
+    assert specs[0].processing_profile == "copy"
 
 
 @pytest.mark.asyncio

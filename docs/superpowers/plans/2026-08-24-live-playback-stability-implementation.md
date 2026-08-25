@@ -25,7 +25,7 @@
 - No live video content is stored by this feature.
 - Only CCTV1 through CCTV10 are enabled and published, numbered 1 through 10. All other channel records remain stored and disabled.
 - Modern Android remains on Media3. Android 4.4 remains `minSdk 19`, Java 8, ExoPlayer 2.18.7, and v1/v2 APK signing.
-- Do not add IJKPlayer or another native playback engine unless compliant local H.264/AAC still fails reproducibly on the physical device after this plan is complete.
+- Do not add IJKPlayer or another native playback engine in this iteration; the local emulator cannot establish a physical Android 4.4 decoder requirement.
 - UI and terminal-visible error text remain Simplified Chinese.
 - Preserve the current unrelated `apps/android-tv/app/build.gradle.kts` worktree change.
 - Preserve and explicitly reconcile the uncommitted legacy HLS diagnostic build changes; never discard them through reset, checkout, or broad cleanup.
@@ -42,11 +42,11 @@
 
 **Interfaces:**
 - Produces one baseline table for CCTV1 through CCTV10 with device, source protocol, first-frame time, rebuffer count/time, audio presence, decoder, resolution, dropped frames, and visible defects.
-- Produces a decision record stating whether local HLS is usable on the Android 4.4 physical box before player tuning.
+- Produces a decision record stating whether local HLS is usable in the MuMu emulator before player tuning.
 
 - [ ] **Step 1: Record the runtime identity before testing**
 
-Write the current commit, APK SHA-256, server address, set-top-box model/Android version, network link, and published configuration version into the baseline file. Use:
+Write the current commit, APK SHA-256, server address, MuMu device model/Android version, emulator network route, and published configuration version into the baseline file. Use:
 
 ```powershell
 git rev-parse HEAD
@@ -54,9 +54,9 @@ Get-FileHash artifacts/hotel-iptv-android44-local-hls-diagnostic.apk -Algorithm 
 docker compose ps
 ```
 
-- [ ] **Step 2: Run a fixed channel sample on the physical box**
+- [ ] **Step 2: Run a fixed channel sample in MuMu**
 
-Play CCTV1 through CCTV10 for three minutes each with the local-HLS diagnostic APK. For each channel, capture the first `first_frame` diagnostic and the final `sample` diagnostic from the existing terminal playback-diagnostic audit endpoint. Mark audio as `present`, `missing`, or `distorted`; do not infer audio from container metadata alone.
+Install and play CCTV1 through CCTV10 for three minutes each with the local-HLS diagnostic APK on the connected MuMu emulator. For each channel, capture the first `first_frame` diagnostic and the final `sample` diagnostic from the existing terminal playback-diagnostic audit endpoint. Mark audio as `present`, `missing`, or `distorted`; do not infer audio from container metadata alone.
 
 - [ ] **Step 3: Run the same minimum sample on the modern client**
 
@@ -802,17 +802,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/load-test-hls.ps1 -S
 
 Pass only when there is no service interruption, no resource-exhaustion ingest restart, sustained CPU and memory remain below 80 percent, and network utilization remains below 70 percent of the active link rate. Restart API and MediaMTX one at a time after the load run and confirm published workers and warm HLS paths recover automatically.
 
-- [ ] **Step 8: Run physical-device acceptance**
+- [ ] **Step 8: Run MuMu acceptance**
 
-On the Android 4.4 box and modern client:
+Install both the Android 4.4 compatibility APK and the modern APK in MuMu, then:
 
 - Switch through CCTV1 to CCTV10 and record request-to-first-frame values.
 - Run one 30-minute continuous playback test per client type.
-- Run one two-hour rotating-channel soak on Android 4.4.
+- Run one two-hour rotating-channel soak with the compatibility APK.
 - Verify visible video and audible sound on all ten channels.
 - Verify no sustained freeze, rebuffer ratio below 0.5 percent, A/V offset within 100 ms, and output resolution/frame rate equal input.
 
-Record actual values, device identities, app versions, failing channel evidence, and load results in `artifacts/live-playback-acceptance.md`. Every acceptance row must contain a measured value or an explicit failed result; no empty result fields are permitted.
+Record actual values, emulator identity, Android version, app versions, failing channel evidence, and load results in `artifacts/live-playback-acceptance.md`. Every acceptance row must contain a measured value or an explicit failed result; no empty result fields are permitted. State explicitly that physical Android 4.4 runtime behavior was not tested.
 
 - [ ] **Step 9: Commit verification tooling and evidence**
 
@@ -834,6 +834,6 @@ git commit -m "测试：验证直播切台稳定性与百路HLS并发"
 - [ ] Confirm only CCTV1 through CCTV10 are enabled and published, while all other records remain stored and disabled.
 - [ ] Confirm failed candidate readiness leaves the prior version and production streams active.
 - [ ] Confirm modern and Android 4.4 APKs pass unit tests, lint, assembly, launcher, landscape, and signature checks.
-- [ ] Confirm physical-device P95 switch time, 30-minute stability, two-hour legacy soak, A/V synchronization, and original video quality evidence is recorded.
+- [ ] Confirm MuMu P95 switch time, 30-minute stability, two-hour compatibility-APK soak, A/V synchronization, and original video quality evidence is recorded.
 - [ ] Confirm the 100-session HLS run meets CPU, memory, network, HTTP error, and process-stability thresholds.
 - [ ] Use `superpowers:verification-before-completion` before claiming implementation complete.

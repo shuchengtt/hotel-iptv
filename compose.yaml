@@ -1,6 +1,7 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-iptv}
       POSTGRES_USER: ${POSTGRES_USER:-iptv}
@@ -17,11 +18,11 @@ services:
 
   mediamtx:
     image: bluenviron/mediamtx:1.17.1
+    restart: unless-stopped
     volumes:
       - ./infra/mediamtx/mediamtx.yml:/mediamtx.yml:ro
     ports:
       - "8554:8554/tcp"
-      - "8888:8888/tcp"
     healthcheck:
       test: ["CMD", "/mediamtx", "--version"]
       interval: 5s
@@ -33,6 +34,7 @@ services:
 
   api:
     image: ${IPTV_API_IMAGE:-iptv-implementation-api:latest}
+    restart: unless-stopped
     build:
       context: ./apps/api
     environment:
@@ -42,6 +44,7 @@ services:
       SOURCE_ENCRYPTION_KEY: ${SOURCE_ENCRYPTION_KEY:-9A8jwQfpBthp8_FTYtTeY2U72qgpPFQszuumMo7Sehs=}
       PUBLIC_RTSP_HOST: ${PUBLIC_RTSP_HOST:-}
       PUBLIC_RTSP_PORT: ${PUBLIC_RTSP_PORT:-8554}
+      PUBLIC_HLS_PORT: ${PUBLIC_HLS_PORT:-8080}
       MEDIAMTX_API_URL: http://mediamtx:9997
       ASSETS_DIR: /data/assets
       VOD_DIR: /data/vod
@@ -76,6 +79,7 @@ services:
   admin-web:
     build:
       context: ./apps/admin-web
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/"]
       interval: 5s
@@ -101,6 +105,7 @@ services:
 
   nginx:
     image: nginx:1.27-alpine
+    restart: unless-stopped
     volumes:
       - ./infra/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
       - vod_data:/data/vod:ro

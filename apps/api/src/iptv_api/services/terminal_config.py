@@ -314,8 +314,12 @@ def _project_channel(
             value.get("sort_order") if isinstance(value.get("sort_order"), int) else 0
         ),
         "logo_url": _asset_url(value.get("logo_asset_id"), assets, api_base_url),
+        "preferred_protocol": "hls",
         "rtsp_url": f"rtsp://{rtsp_authority}{media_path}",
-        "hls_url": f"http://{hls_authority}{media_path}/index.m3u8",
+        "hls_url": (
+            f"http://{hls_authority}/live-hls"
+            f"{media_path}/index.m3u8"
+        ),
     }
 
 

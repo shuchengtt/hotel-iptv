@@ -11,6 +11,12 @@ import com.example.iptv.data.RegistrationCoordinator
 import com.example.iptv.data.RoomConfigCache
 import com.example.iptv.data.SettingsStore
 import com.example.iptv.data.VodResumeStore
+import com.example.iptv.player.ConflatedPlaybackDiagnosticSink
+import com.example.iptv.player.PlaybackDiagnosticSink
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
 
 class IptvApplication : Application() {
@@ -26,6 +32,10 @@ class IptvApplication : Application() {
         private set
     lateinit var vodResumeStore: VodResumeStore
         private set
+    lateinit var playbackDiagnostics: PlaybackDiagnosticSink
+        private set
+
+    private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -33,6 +43,11 @@ class IptvApplication : Application() {
         settings = SettingsStore(this)
         vodResumeStore = VodResumeStore(this)
         val api = HttpTerminalApi(client)
+        playbackDiagnostics = ConflatedPlaybackDiagnosticSink(applicationScope) { diagnostic ->
+            val serverUrl = settings.serverUrl.first() ?: return@ConflatedPlaybackDiagnosticSink
+            val credentials = settings.credentials.first() ?: return@ConflatedPlaybackDiagnosticSink
+            api.reportPlaybackDiagnostic(serverUrl, credentials, diagnostic)
+        }
         registration = RegistrationCoordinator(settings, api, BuildConfig.VERSION_NAME)
         repository = DefaultConfigRepository(
             settings = settings,

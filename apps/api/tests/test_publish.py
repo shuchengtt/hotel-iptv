@@ -30,6 +30,8 @@ from iptv_api.services.publish import (
     PublishService,
     get_publish_job,
 )
+from iptv_api.services.stream_profile import StreamCharacteristics
+from iptv_api.services.hls_readiness import HlsCharacteristics
 
 
 class BrokenRecordingCoordinator:
@@ -42,20 +44,52 @@ class BrokenRecordingCoordinator:
 
 
 class FakeProbe:
-    def __init__(self, *, compatible: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        compatible: bool = True,
+        processing_profile: str = "copy",
+        audio_codec: str = "aac",
+        av_offset_ms: int = 0,
+    ) -> None:
         self.compatible = compatible
+        self.processing_profile = processing_profile
+        self.audio_codec = audio_codec
+        self.av_offset_ms = av_offset_ms
         self.sources = []
 
     def probe(self, source) -> ProbeResult:
         self.sources.append(source)
+        characteristics = StreamCharacteristics(
+            video_codec="h264",
+            video_profile="High",
+            video_level=41,
+            pixel_format="yuv420p",
+            width=1920,
+            height=1080,
+            frame_rate=25.0,
+            video_bitrate_bps=3_872_000,
+            audio_codec=self.audio_codec,
+            audio_sample_rate=48_000,
+            audio_channels=2,
+            audio_bitrate_bps=128_000,
+            gop_seconds=2.0,
+            av_offset_ms=self.av_offset_ms,
+            timestamp_discontinuities=0,
+            decode_errors=0,
+        )
         return ProbeResult(
             video_codec="h264",
-            audio_codec="aac",
+            audio_codec=self.audio_codec,
             width=1920,
             height=1080,
             frame_rate=25.0,
             bitrate_bps=4_000_000,
             compatible=self.compatible,
+            characteristics=characteristics,
+            processing_profile=(
+                self.processing_profile if self.compatible else None
+            ),
         )
 
 
@@ -71,16 +105,25 @@ class FakeStreamManager:
         self.fail_path_prefix: str | None = None
         self.fail_stop_candidates = False
         self.fail_restore = False
+        self.verified_outputs: list[tuple[object, HlsCharacteristics]] = []
 
     async def start_candidate(self, job_id, spec) -> str:
         self.events.append(f"candidate:{spec.slug}")
         self.candidates.append((job_id, spec))
         return f"/_candidate/{job_id}/{spec.slug}"
 
-    async def wait_ready(self, path: str, timeout_seconds: int) -> None:
+    async def wait_ready(
+        self, path: str, timeout_seconds: int
+    ) -> HlsCharacteristics:
         self.ready_paths.append((path, timeout_seconds))
         if self.fail_path_prefix and path.startswith(self.fail_path_prefix):
             raise TimeoutError("候选流未就绪")
+        return HlsCharacteristics("h264", "aac", 1920, 1080, 25.0, 4_192_000)
+
+    async def mark_hls_ready(
+        self, spec, characteristics: HlsCharacteristics
+    ) -> None:
+        self.verified_outputs.append((spec, characteristics))
 
     async def activate(self, spec) -> None:
         self.events.append(f"activate:{spec.slug}")
@@ -270,6 +313,9 @@ async def test_publish_switches_only_after_candidate_and_production_are_ready(
         "activate:cctv1"
     )
     assert manager.stopped_candidates == [result.job_id]
+    assert len(manager.verified_outputs) == 1
+    assert manager.verified_outputs[0][0].slug == "cctv1"
+    assert manager.verified_outputs[0][1].audio_codec == "aac"
     assert hub.events == [{"type": "config_published", "version": result.version}]
     job = await get_publish_job(db_session, result.job_id)
     assert job is not None
@@ -289,6 +335,33 @@ async def test_publish_switches_only_after_candidate_and_production_are_ready(
     )
     assert private["source_password_encrypted"] != "new-password"
     assert "new-secret" not in str(private)
+    assert private["processing_profile"] == "copy"
+    assert private["probe_characteristics"]["video_codec"] == "h264"
+    assert private["probe_characteristics"]["audio_codec"] == "aac"
+    assert manager.activated[0].processing_profile == "copy"
+
+
+@pytest.mark.asyncio
+async def test_publish_persists_audio_transcode_profile_in_executable_snapshot(
+    db_session, publish_state
+) -> None:
+    manager = FakeStreamManager()
+    probe = FakeProbe(
+        processing_profile="audio_transcode",
+        audio_codec="mp2",
+    )
+    service = PublishService(db_session, probe, manager, FakeWsHub())
+
+    result = await service.publish(publish_state.actor_id)
+
+    persisted = await db_session.get(PublishedVersion, result.id)
+    assert persisted is not None
+    private = persisted.private_source_payload_encrypted["channels"][0]
+    assert private["processing_profile"] == "audio_transcode"
+    assert private["probe_characteristics"]["video_codec"] == "h264"
+    assert private["probe_characteristics"]["audio_codec"] == "mp2"
+    assert manager.candidates[0][1].processing_profile == "audio_transcode"
+    assert manager.activated[0].processing_profile == "audio_transcode"
 
 
 def _vod_episode(title_id: UUID, *, number: int, enabled: bool = True) -> VodEpisode:

@@ -29,12 +29,12 @@ class MediaMtxConfigTest(unittest.TestCase):
         self.assertIn("hls: true", config)
         self.assertIn("hlsAddress: :8888", config)
         self.assertIn("hlsVariant: fmp4", config)
-        self.assertIn("hlsAlwaysRemux: false", config)
+        self.assertIn("hlsAlwaysRemux: true", config)
         self.assertIn("writeQueueSize: 1024", config)
         self.assertRegex(config, re.compile(r"paths:\s*all_others:\s*$", re.MULTILINE))
         self.assertNotRegex(compose, r'"?9997:9997')
         self.assertNotRegex(compose, r'"?1935:1935')
-        self.assertIn('"8888:8888/tcp"', compose)
+        self.assertNotIn('"8888:8888/tcp"', compose)
 
 
 if __name__ == "__main__":

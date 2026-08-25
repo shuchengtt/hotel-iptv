@@ -455,6 +455,7 @@ async def probe_channel(
         result = await run_in_threadpool(source_probe.probe, source)
     except ProbeError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from None
+    characteristics = result.characteristics
     return {
         "video_codec": result.video_codec,
         "audio_codec": result.audio_codec,
@@ -463,6 +464,18 @@ async def probe_channel(
         "frame_rate": result.frame_rate,
         "bitrate_bps": result.bitrate_bps,
         "compatible": result.compatible,
+        "processing_profile": result.processing_profile,
+        "video_profile": characteristics.video_profile,
+        "video_level": characteristics.video_level,
+        "pixel_format": characteristics.pixel_format,
+        "video_bitrate_bps": characteristics.video_bitrate_bps,
+        "audio_sample_rate": characteristics.audio_sample_rate,
+        "audio_channels": characteristics.audio_channels,
+        "audio_bitrate_bps": characteristics.audio_bitrate_bps,
+        "gop_seconds": characteristics.gop_seconds,
+        "av_offset_ms": characteristics.av_offset_ms,
+        "timestamp_discontinuities": characteristics.timestamp_discontinuities,
+        "decode_errors": characteristics.decode_errors,
     }
 
 

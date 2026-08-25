@@ -197,6 +197,18 @@ describe('adminApi 草稿与资源契约', () => {
           frame_rate: 25,
           bitrate_bps: 4_000_000,
           compatible: true,
+          processing_profile: 'audio_resync',
+          video_profile: 'High',
+          video_level: 41,
+          pixel_format: 'yuv420p',
+          video_bitrate_bps: 4_000_000,
+          audio_sample_rate: 48_000,
+          audio_channels: 2,
+          audio_bitrate_bps: 128_000,
+          gop_seconds: 2.4,
+          av_offset_ms: 140,
+          timestamp_discontinuities: 0,
+          decode_errors: 0,
         },
       })
     httpMock.get
@@ -242,6 +254,13 @@ describe('adminApi 草稿与资源契约', () => {
     await adminApi.updateAnnouncement('announcement-1', { startsAt: '2026-08-15T08:00:00+08:00' })
     await adminApi.deleteAnnouncement('announcement-1')
     const probe = await adminApi.probeChannel('channel-1')
+
+    expect(probe).toMatchObject({
+      processingProfile: 'audio_resync',
+      videoProfile: 'High',
+      gopSeconds: 2.4,
+      avOffsetMs: 140,
+    })
 
     expect(httpMock.patch).toHaveBeenNthCalledWith(1, '/draft/hotel', {
       welcome_message: '新欢迎词',
@@ -344,7 +363,7 @@ describe('adminApi 发布、运行状态、终端和历史契约', () => {
         },
       })
       .mockResolvedValueOnce({
-        data: [{ channel_id: 'channel-1', number: 1, name: 'CCTV-1', media_path: '/live/cctv1', state: 'running', retry_count: 1, last_error: null, last_started_at: 'now', path_ready: true, publishers: 1, readers: 12 }],
+        data: [{ channel_id: 'channel-1', number: 1, name: 'CCTV-1', media_path: '/live/cctv1', state: 'running', retry_count: 1, last_error: null, last_started_at: 'now', path_ready: true, publishers: 1, readers: 12, processing_profile: 'copy', input_video_codec: 'h264', input_audio_codec: 'aac', output_video_codec: 'h264', output_audio_codec: 'aac', width: 1920, height: 1080, frame_rate: 25, bitrate_bps: 4_128_000, gop_seconds: 2.4, av_offset_ms: 140, hls_ready: true, recent_log: '[mpegts] DTS out of order' }],
       })
       .mockResolvedValueOnce({
         data: [{ device_id: 'device-1', installation_id: 'box-1', ip_address: '192.168.1.10', android_version: '12', app_version: '1.0', current_channel_id: 'channel-1', configuration_version: 2, last_seen_at: 'now', online: true }],
@@ -369,7 +388,12 @@ describe('adminApi 发布、运行状态、终端和历史契约', () => {
     const history = await adminApi.listPublishHistory()
 
     expect(summary).toMatchObject({ aggregateBitrateBps: 400_000_000, rtspSessions: { readers: 92 }, generatedAt: 'now' })
-    expect(streams[0]).toMatchObject({ channelId: 'channel-1', retryCount: 1, pathReady: true })
+    expect(streams[0]).toMatchObject({
+      channelId: 'channel-1', retryCount: 1, pathReady: true,
+      processingProfile: 'copy', outputVideoCodec: 'h264', outputAudioCodec: 'aac',
+      width: 1920, height: 1080, gopSeconds: 2.4, avOffsetMs: 140,
+      hlsReady: true, recentLog: '[mpegts] DTS out of order',
+    })
     expect(terminals[0]).toMatchObject({ deviceId: 'device-1', configurationVersion: 2, lastSeenAt: 'now' })
     expect(httpMock.get).toHaveBeenNthCalledWith(4, '/runtime/logs', {
       params: { channel_id: 'channel-1', starts_at: 'start', limit: 20 },
