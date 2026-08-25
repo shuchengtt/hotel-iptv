@@ -136,7 +136,7 @@ private class Media3PlaybackEngine(
                     generation,
                     PlaybackFailure(
                         message = error.localizedMessage ?: "直播信号中断",
-                        decoderFailure = error.errorCodeName.startsWith("ERROR_CODE_DECODING"),
+                        decoderFailure = isDecoderFailureCode(error.errorCodeName),
                     ),
                 )
             }
@@ -275,6 +275,10 @@ private class Media3PlaybackEngine(
         }
     }
 }
+
+internal fun isDecoderFailureCode(errorCodeName: String): Boolean =
+    errorCodeName.startsWith("ERROR_CODE_DECODING") ||
+        errorCodeName == "ERROR_CODE_DECODER_INIT_FAILED"
 
 class PlayerController(
     channels: List<Channel>,

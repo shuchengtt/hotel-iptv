@@ -40,15 +40,30 @@ pwsh .\scripts\dev.ps1
    ```
 
 ## 验证
-- 健康检查脚本：`.\scripts\status.ps1`（检查 postgres/mediamtx/api/nginx 健康 + 8080/8554 可达）
+- 健康检查脚本：`.\scripts\status.ps1`（检查核心服务、8080/8554 以及 CCTV1 至 CCTV10 的本地 HLS 是否可读）
 - 或：`docker compose ps`
 - 管理后台：http://localhost:8080/admin （账号 `admin` / 你设的密码）
 - API 就绪：http://localhost:8080/health/ready
-- RTSP 端口：宿主机 `8554`（机顶盒连接用）
+- 本地 HLS：`http://服务器地址:8080/live-hls/live/cctv1/index.m3u8`
+- RTSP/TCP 降级端口：宿主机 `8554`
+
+发布后可执行完整直播校验，管理员密码通过环境变量传入，不会写入仓库：
+```powershell
+$env:IPTV_ADMIN_PASSWORD="你的管理员密码"
+.\scripts\verify-live-playback.ps1
+```
+
+100 个真实 HLS 会话、持续 30 分钟的模拟压测：
+```powershell
+.\scripts\load-test-hls.ps1 -Sessions 100 -DurationMinutes 30
+```
+压测会持续读取播放列表与媒体分片，并将客户端、容器资源、主机网络和容器重启计数写入
+`artifacts/hls-load-test/`。它不会停止或重建正在运行的服务。
 
 ## 首次使用必做
-登录后台 **添加频道（Channel）与上游源（Source，含地址/密码）**，再在后台 **发布（publish）**。
-发布后 FFmpeg 才会拉流 → 转封装推 MediaMTX → RTSP 分发。系统默认**不预置任何频道**，不发布就没有可播内容。
+登录后台检查 CCTV1 至 CCTV10 的频道与上游源，再执行一次 **统一发布（publish）**。其他频道数据保留但停用。
+发布后 FFmpeg 常驻拉流，保持视频原码，仅在需要时将音频规范为 AAC 或修正时序，然后推送 MediaMTX。
+MediaMTX 常驻生成本地 HLS，Android TV 首选本地 HLS；HLS 有界重试仍失败时，才降级到本地 RTSP/TCP。
 
 ## 停止 / 清理
 - 停止并保留数据：`.\scripts\stop.ps1` 或 `docker compose stop`
@@ -57,7 +72,7 @@ pwsh .\scripts\dev.ps1
 
 ## Android TV 客户端
 `apps/android-tv` 是独立 Kotlin/Compose 工程，**不在 Docker 内运行**。需用 Android Studio 构建安装 APK 到机顶盒，
-机顶盒通过 RTSP `8554` 连接服务器。自动注册 + Room 缓存最近完整配置（断网可用）。
+终端通过 `8080` 获取配置和播放本地 HLS，必要时通过 RTSP/TCP `8554` 降级。自动注册 + Room 缓存最近完整配置（断网可用）。
 
 ## 本地点播资源
 - API 将点播文件保存在 Docker 命名卷 `vod_data` 的 `/data/vod/media`，Nginx 以只读方式通过

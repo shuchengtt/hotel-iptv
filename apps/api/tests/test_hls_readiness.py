@@ -25,7 +25,7 @@ def ready_payload(*, audio_codec: str = "aac", include_audio: bool = True) -> st
             "bit_rate": "4000000",
         }
     ]
-    packets = [{"stream_index": 0, "size": "1200"}]
+    packets = [{"stream_index": 0, "size": "1200", "dts_time": "12.000"}]
     if include_audio:
         streams.append(
             {
@@ -35,7 +35,7 @@ def ready_payload(*, audio_codec: str = "aac", include_audio: bool = True) -> st
                 "bit_rate": "192000",
             }
         )
-        packets.append({"stream_index": 1, "size": "512"})
+        packets.append({"stream_index": 1, "size": "512", "dts_time": "12.040"})
     return json.dumps(
         {
             "streams": streams,
@@ -77,14 +77,13 @@ async def test_wait_retries_delayed_playlist_until_decodable_media() -> None:
 
     result = await probe.wait("/live/cctv1", 2.0)
 
-    assert result == HlsCharacteristics(
-        video_codec="h264",
-        audio_codec="aac",
-        width=1920,
-        height=1080,
-        frame_rate=25.0,
-        bitrate_bps=4_192_000,
-    )
+    assert result.video_codec == "h264"
+    assert result.audio_codec == "aac"
+    assert result.width == 1920
+    assert result.height == 1080
+    assert result.frame_rate == 25.0
+    assert result.bitrate_bps == 4_192_000
+    assert result.sample_signature
     assert clock.sleeps == [0.25]
     assert len(runner.calls) == 2
 

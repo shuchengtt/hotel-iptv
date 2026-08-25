@@ -33,6 +33,29 @@ def upgrade() -> None:
         """
     )
     op.execute(
+        """
+        INSERT INTO draft_channels
+            (id, number, name, slug, sort_order, enabled, source_type, source_url, media_path)
+        SELECT gen_random_uuid(), channel.number, channel.name, channel.slug,
+               channel.number, true, 'hls', '', '/live/' || channel.slug
+        FROM (VALUES
+            (1, 'CCTV-1 综合', 'cctv1'),
+            (2, 'CCTV-2 财经', 'cctv2'),
+            (3, 'CCTV-3 综艺', 'cctv3'),
+            (4, 'CCTV-4 中文国际', 'cctv4'),
+            (5, 'CCTV-5 体育', 'cctv5'),
+            (6, 'CCTV-6 电影', 'cctv6'),
+            (7, 'CCTV-7 国防军事', 'cctv7'),
+            (8, 'CCTV-8 电视剧', 'cctv8'),
+            (9, 'CCTV-9 纪录', 'cctv9'),
+            (10, 'CCTV-10 科教', 'cctv10')
+        ) AS channel(number, name, slug)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM draft_channels existing WHERE existing.slug = channel.slug
+        )
+        """
+    )
+    op.execute(
         f"""
         UPDATE draft_channels
         SET number = CAST(SUBSTRING(slug FROM 5) AS integer),

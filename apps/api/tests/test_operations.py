@@ -34,8 +34,17 @@ def test_windows_lifecycle_scripts_preserve_volumes_and_probe_services() -> None
     assert " stop mediamtx api nginx" not in stop
     assert " down" not in stop
     assert "8080" in status and "8554" in status
+    assert "live-hls/live/cctv" in status and "HLS warm" in status
     assert "Read-Host" in dev and "-AsSecureString" in dev
     assert "ADMIN_BOOTSTRAP_PASSWORD" in dev and "finally" in dev
+
+
+def test_startup_guide_documents_hls_acceptance_commands() -> None:
+    guide = (workspace_root() / "docs/STARTUP_GUIDE.md").read_text(encoding="utf-8")
+    assert "verify-live-playback.ps1" in guide
+    assert "load-test-hls.ps1" in guide
+    assert "本地 HLS" in guide
+    assert "RTSP/TCP" in guide
 
 
 def test_api_image_tolerates_slow_dependency_downloads() -> None:

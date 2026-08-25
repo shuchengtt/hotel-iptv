@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import os
 import signal
@@ -22,6 +23,7 @@ class HlsCharacteristics:
     height: int
     frame_rate: float
     bitrate_bps: int
+    sample_signature: str | None = None
 
 
 class HlsReadinessTimeout(TimeoutError):
@@ -49,7 +51,7 @@ class FfprobeHlsRunner:
             "-show_entries",
             (
                 "stream=index,codec_type,codec_name,width,height,avg_frame_rate,"
-                "bit_rate:packet=stream_index,size:format=bit_rate"
+                "bit_rate:packet=stream_index,size,pts_time,dts_time:format=bit_rate"
             ),
             "-of",
             "json",
@@ -167,6 +169,7 @@ def _parse_characteristics(output: str) -> HlsCharacteristics | None:
         height=height,
         frame_rate=frame_rate,
         bitrate_bps=bitrate_bps,
+        sample_signature=_sample_signature(packets),
     )
 
 
@@ -189,6 +192,23 @@ def _format_bitrate(payload: Mapping[str, Any]) -> int:
     if not isinstance(format_value, Mapping):
         return 0
     return _optional_int(format_value.get("bit_rate")) or 0
+
+
+def _sample_signature(packets: list[object]) -> str | None:
+    sample = [
+        {
+            "stream_index": packet.get("stream_index"),
+            "size": packet.get("size"),
+            "pts_time": packet.get("pts_time"),
+            "dts_time": packet.get("dts_time"),
+        }
+        for packet in packets
+        if isinstance(packet, Mapping)
+    ]
+    if not sample:
+        return None
+    encoded = json.dumps(sample, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _optional_int(value: object) -> int | None:

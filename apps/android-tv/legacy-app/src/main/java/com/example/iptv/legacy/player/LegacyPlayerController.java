@@ -52,11 +52,14 @@ public final class LegacyPlayerController {
     private final HlsMediaSource.Factory hlsFactory =
             new HlsMediaSource.Factory(new DefaultHttpDataSource.Factory());
     private ExoPlayer player;
+    private Player.Listener playerListener;
+    private AnalyticsListener analyticsListener;
     private PlaybackPolicy.Protocol playerProtocol;
     private Channel channel;
     private PlaybackPolicy.Protocol protocol;
     private int hlsFailures;
     private long generation;
+    private long mediaGeneration;
     private boolean switchPending;
     private Runnable retryRunnable;
     private final PlaybackMetricsTracker metricsTracker = new PlaybackMetricsTracker();
@@ -160,22 +163,28 @@ public final class LegacyPlayerController {
         ExoPlayer created = new ExoPlayer.Builder(context)
                 .setLoadControl(loadControl)
                 .build();
-        attachListeners(created);
         return created;
     }
 
     private void ensurePlayer(PlaybackPolicy.Protocol requiredProtocol) {
         if (player != null && playerProtocol == requiredProtocol) return;
-        if (player != null) player.release();
+        if (player != null) {
+            detachListeners(player);
+            player.release();
+        }
         player = createPlayer(requiredProtocol);
         playerProtocol = requiredProtocol;
         callback.onPlayerChanged(player);
     }
 
-    private void attachListeners(final ExoPlayer targetPlayer) {
-        targetPlayer.addListener(new Player.Listener() {
+    private void attachListeners(final ExoPlayer targetPlayer,
+                                 final long expectedGeneration,
+                                 final long expectedMediaGeneration) {
+        detachListeners(targetPlayer);
+        playerListener = new Player.Listener() {
             @Override public void onPlaybackStateChanged(int state) {
-                if (targetPlayer != player || switchPending || channel == null) return;
+                if (!acceptCallback(targetPlayer, expectedGeneration,
+                        expectedMediaGeneration)) return;
                 long now = SystemClock.elapsedRealtime();
                 if (state == Player.STATE_BUFFERING) {
                     if (metricsTracker.onBuffering(now)) emitDiagnostic("buffering_start");
@@ -191,19 +200,22 @@ public final class LegacyPlayerController {
             }
 
             @Override public void onPlayerError(PlaybackException error) {
-                if (targetPlayer != player || switchPending || channel == null) return;
+                if (!acceptCallback(targetPlayer, expectedGeneration,
+                        expectedMediaGeneration)) return;
                 emitDiagnostic("player_error");
                 PlaybackPolicy.FailureKind kind = classify(error);
                 String code = kind == PlaybackPolicy.FailureKind.DECODER
                         ? "DEC-01" : kind == PlaybackPolicy.FailureKind.SOURCE ? "SRC-01" : "PLY-01";
                 handleFailure(kind, code, userDetail(code));
             }
-        });
-        targetPlayer.addAnalyticsListener(new AnalyticsListener() {
+        };
+        targetPlayer.addListener(playerListener);
+        analyticsListener = new AnalyticsListener() {
             @Override public void onVideoDecoderInitialized(
                     EventTime eventTime, String name, long initializedTimestampMs,
                     long initializationDurationMs) {
-                if (!acceptAnalytics(targetPlayer)) return;
+                if (!acceptCallback(targetPlayer, expectedGeneration,
+                        expectedMediaGeneration)) return;
                 decoderName = name;
                 updateVideoProfile();
                 emitDiagnostic("decoder_initialized");
@@ -211,7 +223,8 @@ public final class LegacyPlayerController {
 
             @Override public void onVideoInputFormatChanged(
                     EventTime eventTime, Format format, DecoderReuseEvaluation evaluation) {
-                if (!acceptAnalytics(targetPlayer)) return;
+                if (!acceptCallback(targetPlayer, expectedGeneration,
+                        expectedMediaGeneration)) return;
                 videoCodec = format.sampleMimeType;
                 videoWidth = format.width == Format.NO_VALUE ? null : Integer.valueOf(format.width);
                 videoHeight = format.height == Format.NO_VALUE ? null : Integer.valueOf(format.height);
@@ -222,29 +235,53 @@ public final class LegacyPlayerController {
 
             @Override public void onRenderedFirstFrame(EventTime eventTime, Object output,
                                                         long renderTimeMs) {
-                if (!acceptAnalytics(targetPlayer) || metricsTracker.hasStartedPlayback()) return;
+                if (!acceptCallback(targetPlayer, expectedGeneration,
+                        expectedMediaGeneration) || metricsTracker.hasStartedPlayback()) return;
                 metricsTracker.onReady(SystemClock.elapsedRealtime());
                 emitDiagnostic("first_frame");
             }
 
             @Override public void onDroppedVideoFrames(EventTime eventTime, int droppedFrames,
                                                        long elapsedMs) {
-                if (!acceptAnalytics(targetPlayer)) return;
+                if (!acceptCallback(targetPlayer, expectedGeneration,
+                        expectedMediaGeneration)) return;
                 metricsTracker.addDroppedFrames(droppedFrames);
                 emitDiagnostic("dropped_frames");
             }
 
             @Override public void onAudioUnderrun(EventTime eventTime, int bufferSize,
                                                   long bufferSizeMs, long elapsedSinceLastFeedMs) {
-                if (!acceptAnalytics(targetPlayer)) return;
+                if (!acceptCallback(targetPlayer, expectedGeneration,
+                        expectedMediaGeneration)) return;
                 metricsTracker.onAudioUnderrun();
                 emitDiagnostic("audio_underrun");
             }
-        });
+        };
+        targetPlayer.addAnalyticsListener(analyticsListener);
     }
 
-    private boolean acceptAnalytics(ExoPlayer sourcePlayer) {
-        return sourcePlayer == player && !switchPending && channel != null;
+    private boolean acceptCallback(ExoPlayer sourcePlayer, long expectedGeneration,
+                                   long expectedMediaGeneration) {
+        return sourcePlayer == player && !switchPending && channel != null
+                && callbackMatches(generation, mediaGeneration, expectedGeneration,
+                        expectedMediaGeneration);
+    }
+
+    static boolean callbackMatches(long currentGeneration, long currentMediaGeneration,
+                                   long expectedGeneration, long expectedMediaGeneration) {
+        return currentGeneration == expectedGeneration
+                && currentMediaGeneration == expectedMediaGeneration;
+    }
+
+    private void detachListeners(ExoPlayer targetPlayer) {
+        if (playerListener != null) {
+            targetPlayer.removeListener(playerListener);
+            playerListener = null;
+        }
+        if (analyticsListener != null) {
+            targetPlayer.removeAnalyticsListener(analyticsListener);
+            analyticsListener = null;
+        }
     }
 
     private void prepareCurrent(long expectedGeneration) {
@@ -257,6 +294,8 @@ public final class LegacyPlayerController {
             return;
         }
         ensurePlayer(source.getProtocol());
+        final long expectedMediaGeneration = ++mediaGeneration;
+        attachListeners(player, expectedGeneration, expectedMediaGeneration);
         callback.onConnecting(channel);
         MediaItem item = source.getProtocol() == PlaybackPolicy.Protocol.HLS
                 ? new MediaItem.Builder().setUri(source.getUrl()).setLiveTargetOffsetMs(6000L).build()
@@ -270,6 +309,7 @@ public final class LegacyPlayerController {
 
     private void handleFailure(PlaybackPolicy.FailureKind kind, String code, String detail) {
         if (channel == null || player == null) return;
+        mediaGeneration++;
         callback.onFailure(code, detail);
         if (protocol == PlaybackPolicy.Protocol.HLS) hlsFailures++;
         final PlaybackPolicy.Action action = policy.afterFailure(

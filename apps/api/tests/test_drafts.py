@@ -394,33 +394,35 @@ async def test_asset_upload_rejects_dimension_above_4096(admin_client) -> None:
 
 
 @pytest.mark.asyncio
-async def test_seed_contains_eight_expected_channels(db_session) -> None:
+async def test_seed_contains_normalized_cctv_channels(db_session) -> None:
     channels = (
         await db_session.scalars(select(DraftChannel).order_by(DraftChannel.number))
     ).all()
 
-    assert [item.number for item in channels] == [1, 2, 4, 5, 6, 7, 8, 13]
+    assert [item.number for item in channels] == [*range(1, 11), 13, 55]
     assert [item.name for item in channels] == [
         "CCTV-1 综合",
         "CCTV-2 财经",
+        "CCTV-3 综艺",
         "CCTV-4 中文国际",
         "CCTV-5 体育",
-        "CCTV-5+ 体育赛事",
         "CCTV-6 电影",
+        "CCTV-7 国防军事",
         "CCTV-8 电视剧",
+        "CCTV-9 纪录",
+        "CCTV-10 科教",
         "CCTV-13 新闻",
+        "CCTV-5+ 体育赛事",
     ]
     assert [item.media_path for item in channels] == [
-        "/live/cctv1",
-        "/live/cctv2",
-        "/live/cctv4",
-        "/live/cctv5",
-        "/live/cctv5plus",
-        "/live/cctv6",
-        "/live/cctv8",
+        *(f"/live/cctv{number}" for number in range(1, 11)),
         "/live/cctv13",
+        "/live/cctv5plus",
     ]
-    assert all(item.source_url == "" and item.enabled is False for item in channels)
+    assert all(item.source_url == "" for item in channels)
+    assert {item.slug for item in channels if item.enabled} == {
+        f"cctv{number}" for number in range(1, 11)
+    }
 
 
 @pytest.mark.asyncio

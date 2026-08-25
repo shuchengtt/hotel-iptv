@@ -14,6 +14,13 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerControllerTest {
     @Test
+    fun `decoder initialization errors are classified as decoder failures`() {
+        assertTrue(isDecoderFailureCode("ERROR_CODE_DECODER_INIT_FAILED"))
+        assertTrue(isDecoderFailureCode("ERROR_CODE_DECODING_FORMAT_UNSUPPORTED"))
+        assertFalse(isDecoderFailureCode("ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
+    }
+
+    @Test
     fun `live playback uses stable HLS and RTSP buffer profiles`() {
         assertEquals(6_000, LivePlaybackTuning.HLS_MIN_BUFFER_MS)
         assertEquals(12_000, LivePlaybackTuning.HLS_MAX_BUFFER_MS)

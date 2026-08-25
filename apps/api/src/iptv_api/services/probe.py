@@ -119,9 +119,10 @@ class SubprocessRunner:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
-                    return
+                    pass
             else:
                 process.kill()
+            process.wait()
 
 
 class SourceProbe:

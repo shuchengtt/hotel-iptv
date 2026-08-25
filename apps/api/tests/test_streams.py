@@ -280,6 +280,141 @@ async def test_mark_hls_ready_persists_only_verified_output(stream_spec) -> None
     assert health.bitrate_bps == 4_192_000
 
 
+@pytest.mark.asyncio
+async def test_restore_marks_each_decodable_hls_output_ready(stream_spec) -> None:
+    process = FakeProcess()
+    store = FakeRuntimeStore()
+    hls = FakeHlsReadiness()
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        process_factory=FakeProcessFactory([process]),
+        hls_readiness_probe=hls,
+    )
+    restored = replace(
+        stream_spec,
+        input_video_codec="h264",
+        input_audio_codec="mp2",
+        gop_seconds=2.0,
+        av_offset_ms=40,
+    )
+
+    await manager.restore([restored])
+
+    await _eventually(
+        lambda: any(
+            item["health"] is not None and item["health"].hls_ready is True
+            for item in store.updates
+        )
+    )
+    assert [call[0] for call in hls.calls] == ["/live/cctv1"]
+    health = next(
+        item["health"]
+        for item in reversed(store.updates)
+        if item["health"] is not None and item["health"].hls_ready is True
+    )
+    assert health.hls_ready is True
+    assert health.input_video_codec == "h264"
+    assert health.input_audio_codec == "mp2"
+    assert health.output_video_codec == "h264"
+    assert health.output_audio_codec == "aac"
+    assert health.gop_seconds == 2.0
+    assert health.av_offset_ms == 40
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_live_worker_retries_hls_health_after_restore_race(stream_spec) -> None:
+    class FlakyHlsReadiness:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.ready = asyncio.Event()
+
+        async def wait(self, path: str, timeout_seconds: float) -> HlsCharacteristics:
+            self.calls += 1
+            if self.calls == 1:
+                raise TimeoutError("stale HLS muxer disappeared")
+            self.ready.set()
+            return HlsCharacteristics("h264", "aac", 1920, 1080, 25.0, 4_192_000)
+
+    async def fast_sleep(_: float) -> None:
+        await asyncio.sleep(0)
+
+    store = FakeRuntimeStore()
+    hls = FlakyHlsReadiness()
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        process_factory=FakeProcessFactory([FakeProcess()]),
+        hls_readiness_probe=hls,
+        sleep=fast_sleep,
+    )
+
+    await manager.activate(stream_spec)
+    await asyncio.wait_for(hls.ready.wait(), timeout=1)
+    assert any(
+        item["health"] is not None and item["health"].hls_ready is True
+        for item in store.updates
+    )
+
+    assert hls.calls == 2
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_live_worker_restarts_process_when_ready_hls_stops_advancing(
+    stream_spec,
+) -> None:
+    class StalledHlsReadiness:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.fourth_call = asyncio.Event()
+
+        async def wait(self, path: str, timeout_seconds: float) -> HlsCharacteristics:
+            self.calls += 1
+            if self.calls >= 4:
+                self.fourth_call.set()
+            return HlsCharacteristics(
+                "h264", "aac", 1920, 1080, 25.0, 4_192_000,
+                sample_signature="frozen-sample",
+            )
+
+    async def fast_sleep(_: float) -> None:
+        await asyncio.sleep(0)
+
+    stalled_process = FakeProcess(stop_on_terminate=False)
+    replacement_process = FakeProcess()
+    store = FakeRuntimeStore()
+    hls = StalledHlsReadiness()
+    manager = StreamManager(
+        media_client=FakeMediaMtx(),
+        runtime_store=store,
+        process_factory=FakeProcessFactory([stalled_process, replacement_process]),
+        hls_readiness_probe=hls,
+        sleep=fast_sleep,
+        terminate_timeout_seconds=0.01,
+    )
+
+    await manager.activate(stream_spec)
+    try:
+        await asyncio.wait_for(hls.fourth_call.wait(), timeout=1)
+        await _eventually(lambda: stalled_process.terminated, attempts=1000)
+        await asyncio.wait_for(stalled_process._finished.wait(), timeout=1)
+        await _eventually(
+            lambda: len(manager._process_factory.commands) == 2,
+            attempts=1000,
+        )
+
+        assert hls.calls >= 4
+        assert stalled_process.killed is True
+        assert any(
+            item["health"] is not None and item["health"].hls_ready is False
+            for item in store.updates
+        )
+    finally:
+        await manager.shutdown()
+
+
 def test_audio_transcode_profile_normalizes_only_audio(
     stream_manager, stream_spec
 ) -> None:
@@ -813,6 +948,12 @@ async def test_load_current_stream_specs_decrypts_private_snapshot(db_session) -
                         "X-Hotel": encrypt_source_secret("demo")
                     },
                     "processing_profile": "audio_transcode",
+                    "probe_characteristics": {
+                        "video_codec": "h264",
+                        "audio_codec": "mp2",
+                        "gop_seconds": 2.0,
+                        "av_offset_ms": 40,
+                    },
                 }
             ]
         },
@@ -835,6 +976,10 @@ async def test_load_current_stream_specs_decrypts_private_snapshot(db_session) -
             source_password="password",
             output_path="/live/cctv1",
             processing_profile="audio_transcode",
+            input_video_codec="h264",
+            input_audio_codec="mp2",
+            gop_seconds=2.0,
+            av_offset_ms=40,
         )
     ]
 

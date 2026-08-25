@@ -29,6 +29,9 @@ StreamState = Literal["disabled", "starting", "running", "reconnecting", "error"
 ProcessFactory = Callable[..., Awaitable["ManagedProcess"]]
 Sleep = Callable[[float], Awaitable[None]]
 WorkerKey = tuple[Literal["production", "candidate"], UUID, UUID]
+HLS_HEALTH_RETRY_TIMEOUT_SECONDS = 20
+HLS_HEALTH_CHECK_INTERVAL_SECONDS = 10
+HLS_HEALTH_FAILURE_LIMIT = 3
 
 
 logger = logging.getLogger(__name__)
@@ -45,6 +48,10 @@ class StreamSpec:
     source_password: str | None
     output_path: str
     processing_profile: ProcessingProfile = "copy"
+    input_video_codec: str | None = None
+    input_audio_codec: str | None = None
+    gop_seconds: float | None = None
+    av_offset_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -323,12 +330,16 @@ class StreamManager:
             True,
             health=StreamHealthUpdate(
                 processing_profile=spec.processing_profile,
+                input_video_codec=spec.input_video_codec,
+                input_audio_codec=spec.input_audio_codec,
                 output_video_codec=characteristics.video_codec,
                 output_audio_codec=characteristics.audio_codec,
                 width=characteristics.width,
                 height=characteristics.height,
                 frame_rate=characteristics.frame_rate,
                 bitrate_bps=characteristics.bitrate_bps,
+                gop_seconds=spec.gop_seconds,
+                av_offset_ms=spec.av_offset_ms,
                 hls_ready=True,
             ),
         )
@@ -348,8 +359,7 @@ class StreamManager:
         }
         for channel_id in active_production - wanted:
             await self.stop(channel_id)
-        for spec in specs:
-            await self.activate(spec)
+        await asyncio.gather(*(self.activate(spec) for spec in specs))
 
     async def stop(self, channel_id: UUID) -> None:
         await self._stop_worker(("production", channel_id, channel_id))
@@ -433,8 +443,7 @@ class StreamManager:
 
                 worker = self._workers.get(key)
                 if worker is None or worker.stopping is not stopping:
-                    process.terminate()
-                    await process.wait()
+                    await self._terminate_process(process)
                     return
                 worker.process = process
                 worker.log_buffer = BoundedLineBuffer()
@@ -452,7 +461,20 @@ class StreamManager:
                         processing_profile=spec.processing_profile
                     ),
                 )
-                return_code = await process.wait()
+                health_task = None
+                if persist_runtime:
+                    health_task = asyncio.create_task(
+                        self._monitor_hls_health(
+                            key, spec, output_path, stopping, process, retry_count
+                        ),
+                        name=f"hls-health-{spec.slug}-{key}",
+                    )
+                try:
+                    return_code = await process.wait()
+                finally:
+                    if health_task is not None:
+                        health_task.cancel()
+                        await asyncio.gather(health_task, return_exceptions=True)
                 await self._finish_stderr(worker, cancel=False)
                 recent_log = (
                     worker.log_buffer.text() if worker.log_buffer is not None else ""
@@ -488,20 +510,109 @@ class StreamManager:
                     health=last_health,
                 )
 
+    async def _monitor_hls_health(
+        self,
+        key: WorkerKey,
+        spec: StreamSpec,
+        output_path: str,
+        stopping: asyncio.Event,
+        process: ManagedProcess,
+        retry_count: int,
+    ) -> None:
+        marked_ready = False
+        consecutive_failures = 0
+        stagnant_samples = 0
+        last_signature: str | None = None
+        while not stopping.is_set() and process.returncode is None:
+            try:
+                characteristics = await self.wait_ready(
+                    output_path, HLS_HEALTH_RETRY_TIMEOUT_SECONDS
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if stopping.is_set() or process.returncode is not None:
+                    return
+                consecutive_failures += 1
+                if marked_ready and consecutive_failures >= HLS_HEALTH_FAILURE_LIMIT:
+                    await self._restart_unhealthy_hls(
+                        spec,
+                        process,
+                        retry_count,
+                        "本地 HLS 连续探测失败",
+                    )
+                    return
+                logger.warning(
+                    "Live HLS output is not ready; retrying",
+                    extra={"channel_id": str(spec.channel_id), "slug": spec.slug},
+                )
+                await self._sleep(1)
+                continue
+            consecutive_failures = 0
+            worker = self._workers.get(key)
+            if (
+                worker is None
+                or worker.stopping is not stopping
+                or worker.process is not process
+                or stopping.is_set()
+            ):
+                return
+            if not marked_ready:
+                await self.mark_hls_ready(spec, characteristics)
+                marked_ready = True
+                last_signature = characteristics.sample_signature
+            elif characteristics.sample_signature is not None:
+                if characteristics.sample_signature == last_signature:
+                    stagnant_samples += 1
+                else:
+                    stagnant_samples = 0
+                    last_signature = characteristics.sample_signature
+                if stagnant_samples >= HLS_HEALTH_FAILURE_LIMIT:
+                    await self._restart_unhealthy_hls(
+                        spec,
+                        process,
+                        retry_count,
+                        "本地 HLS 媒体分片停止推进",
+                    )
+                    return
+            await self._sleep(HLS_HEALTH_CHECK_INTERVAL_SECONDS)
+
+    async def _restart_unhealthy_hls(
+        self,
+        spec: StreamSpec,
+        process: ManagedProcess,
+        retry_count: int,
+        message: str,
+    ) -> None:
+        await self._update(
+            spec.channel_id,
+            "running",
+            retry_count,
+            message,
+            True,
+            health=StreamHealthUpdate(hls_ready=False),
+        )
+        await self._terminate_process(process)
+
+    async def _terminate_process(self, process: ManagedProcess) -> None:
+        if process.returncode is not None:
+            return
+        process.terminate()
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(process.wait()), self._terminate_timeout_seconds
+            )
+        except TimeoutError:
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+
     async def _stop_process(self, worker: _Worker) -> None:
         process = worker.process
         if process is None:
             await self._finish_stderr(worker, cancel=True)
             return
-        if process.returncode is None:
-            process.terminate()
-            try:
-                await asyncio.wait_for(
-                    asyncio.shield(process.wait()), self._terminate_timeout_seconds
-                )
-            except TimeoutError:
-                process.kill()
-                await process.wait()
+        await self._terminate_process(process)
         await self._finish_stderr(worker, cancel=True)
         worker.process = None
 
@@ -588,6 +699,7 @@ async def load_current_stream_specs(session: AsyncSession) -> list[StreamSpec]:
                     source_password=None,
                     output_path=_required_text(public, "media_path"),
                     processing_profile=_processing_profile(private),
+                    **_probe_health_fields(private),
                 )
             )
             continue
@@ -616,6 +728,7 @@ async def load_current_stream_specs(session: AsyncSession) -> list[StreamSpec]:
                 ),
                 output_path=_required_text(public, "media_path"),
                 processing_profile=_processing_profile(private),
+                **_probe_health_fields(private),
             )
         )
     return specs
@@ -662,6 +775,31 @@ def _processing_profile(payload: Mapping[str, object]) -> ProcessingProfile:
     if value not in {"copy", "audio_transcode", "audio_resync"}:
         raise ValueError("已发布直播处理模式无效")
     return cast(ProcessingProfile, value)
+
+
+def _probe_health_fields(payload: Mapping[str, object]) -> dict[str, object]:
+    raw = payload.get("probe_characteristics")
+    if not isinstance(raw, Mapping):
+        return {}
+
+    def optional_text(key: str) -> str | None:
+        value = raw.get(key)
+        return value if isinstance(value, str) and value else None
+
+    def optional_float(key: str) -> float | None:
+        value = raw.get(key)
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    def optional_int(key: str) -> int | None:
+        value = raw.get(key)
+        return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    return {
+        "input_video_codec": optional_text("video_codec"),
+        "input_audio_codec": optional_text("audio_codec"),
+        "gop_seconds": optional_float("gop_seconds"),
+        "av_offset_ms": optional_int("av_offset_ms"),
+    }
 
 
 def _safe_start_error(exc: Exception) -> str:

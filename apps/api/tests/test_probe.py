@@ -445,6 +445,52 @@ def test_subprocess_runner_terminates_process_group_on_timeout(monkeypatch) -> N
     assert terminated == [(1234, signal.SIGTERM)]
 
 
+def test_subprocess_runner_waits_after_forced_kill(monkeypatch) -> None:
+    terminate_signal = signal.SIGTERM
+    kill_signal = getattr(signal, "SIGKILL", signal.SIGTERM)
+    events: list[str] = []
+
+    class FakeProcess:
+        pid = 4321
+        returncode = None
+
+        def __init__(self) -> None:
+            self.wait_calls = 0
+
+        def communicate(self, timeout: int) -> tuple[str, str]:
+            raise subprocess.TimeoutExpired("ffprobe", timeout)
+
+        def wait(self, timeout: int | None = None) -> int:
+            self.wait_calls += 1
+            if self.wait_calls == 1:
+                raise subprocess.TimeoutExpired("ffprobe", timeout)
+            self.returncode = -kill_signal
+            return self.returncode
+
+        def terminate(self) -> None:
+            events.append("terminate")
+
+        def kill(self) -> None:
+            events.append("kill")
+
+    process = FakeProcess()
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
+    if os.name == "posix":
+        monkeypatch.setattr(
+            os,
+            "killpg",
+            lambda pid, sig: events.append(
+                "terminate" if sig == terminate_signal else "kill"
+            ),
+        )
+
+    with pytest.raises(ProbeTimeout):
+        SubprocessRunner().run(["ffprobe", "https://fixture/live.m3u8"], 15)
+
+    assert events == ["terminate", "kill"]
+    assert process.wait_calls == 2
+
+
 def test_mediamtx_path_ready_treats_not_ready_and_404_as_false() -> None:
     transport = FakeHttpTransport(
         {
