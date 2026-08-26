@@ -3,7 +3,29 @@ package com.example.iptv.legacy.player;
 import com.example.iptv.legacy.model.Channel;
 
 public final class PlaybackSourceResolver {
+    private final String cctv1DiagnosticHlsUrl;
+    private final boolean preferPublishedHls;
+
+    public PlaybackSourceResolver() {
+        this("", false);
+    }
+
+    public PlaybackSourceResolver(String cctv1DiagnosticHlsUrl,
+                                  boolean preferPublishedHls) {
+        this.cctv1DiagnosticHlsUrl = cctv1DiagnosticHlsUrl;
+        this.preferPublishedHls = preferPublishedHls;
+    }
+
     public Source resolve(Channel channel) {
+        if (present(cctv1DiagnosticHlsUrl)
+                && "cctv1".equalsIgnoreCase(channel.getSlug())) {
+            return new Source(
+                    PlaybackPolicy.Protocol.HLS,
+                    cctv1DiagnosticHlsUrl.trim());
+        }
+        if (preferPublishedHls && present(channel.getHlsUrl())) {
+            return new Source(PlaybackPolicy.Protocol.HLS, channel.getHlsUrl());
+        }
         boolean preferRtsp = "rtsp".equals(channel.getPreferredProtocol());
         if (preferRtsp && present(channel.getRtspUrl())) {
             return new Source(PlaybackPolicy.Protocol.RTSP, channel.getRtspUrl());
@@ -18,6 +40,11 @@ public final class PlaybackSourceResolver {
     }
 
     public Source sourceFor(Channel channel, PlaybackPolicy.Protocol protocol) {
+        if (protocol == PlaybackPolicy.Protocol.HLS
+                && present(cctv1DiagnosticHlsUrl)
+                && "cctv1".equalsIgnoreCase(channel.getSlug())) {
+            return new Source(protocol, cctv1DiagnosticHlsUrl.trim());
+        }
         String url = protocol == PlaybackPolicy.Protocol.HLS
                 ? channel.getHlsUrl() : channel.getRtspUrl();
         if (!present(url)) {

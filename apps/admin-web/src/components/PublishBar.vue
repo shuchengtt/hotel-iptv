@@ -82,10 +82,10 @@ onMounted(async () => {
       <el-icon v-else><UploadFilled /></el-icon>
       <div>
         <strong v-if="publishedVersion">版本 {{ publishedVersion }} 已发布</strong>
-        <strong v-else-if="dirtyLabels.length">待发布：{{ dirtyLabels.join('、') }}</strong>
+        <strong v-else-if="dirtyLabels.length">草稿变更：{{ dirtyLabels.length }} 项待发布</strong>
         <strong v-else>当前草稿与发布状态一致</strong>
         <span v-if="errorMessage" class="publish-error">{{ errorMessage }}</span>
-        <span>当前版本 {{ currentVersion ?? '暂无' }}</span>
+        <span>当前版本 {{ currentVersion ?? '暂无' }}（已发布）<template v-if="dirtyLabels.length"> · {{ dirtyLabels.join('、') }}</template></span>
       </div>
     </div>
 
@@ -103,7 +103,7 @@ onMounted(async () => {
       data-testid="publish-button"
       @click="publish"
     >
-      统一发布
+      <span class="publish-button-copy"><strong>统一发布</strong><small v-if="dirtyLabels.length">配置将主动推送至终端</small></span>
     </el-button>
   </aside>
 </template>

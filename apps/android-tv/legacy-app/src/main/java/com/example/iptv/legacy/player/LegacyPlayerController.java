@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 
+import com.example.iptv.legacy.BuildConfig;
 import com.example.iptv.legacy.model.Channel;
 import com.google.android.exoplayer2.DefaultLoadControl;
 import com.google.android.exoplayer2.ExoPlayer;
@@ -81,7 +82,9 @@ public final class LegacyPlayerController {
 
     public LegacyPlayerController(Context context, Callback callback) {
         this(context, callback, new Handler(Looper.getMainLooper()), new PlaybackPolicy(),
-                new PlaybackSourceResolver());
+                new PlaybackSourceResolver(
+                        BuildConfig.CCTV1_DIAGNOSTIC_HLS_URL,
+                        BuildConfig.PREFER_PUBLISHED_HLS));
     }
 
     LegacyPlayerController(Context context, Callback callback, final Handler handler,

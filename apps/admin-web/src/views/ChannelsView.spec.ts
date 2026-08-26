@@ -104,6 +104,22 @@ describe('ChannelsView', () => {
     expect(wrapper.text()).toContain('音画同步偏差 140 ms')
   })
 
+  it('summarizes service health and filters channels by name', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    const summary = wrapper.get('[data-testid="channel-health-summary"]')
+    expect(summary.text()).toContain('已启用频道')
+    expect(summary.text()).toContain('8 / 8')
+    expect(summary.text()).toContain('正常运行')
+    expect(summary.text()).toContain('1')
+
+    await wrapper.get('[data-testid="channel-search"]').setValue('CCTV-2')
+    expect(wrapper.findAll('[data-testid^="channel-row-"]')).toHaveLength(1)
+    expect(wrapper.text()).toContain('CCTV-2')
+    expect(wrapper.text()).not.toContain('CCTV-3')
+  })
+
   it('shows probe compatibility details and publish warnings in the edit drawer', async () => {
     api.probeChannel.mockResolvedValue({
       videoCodec: 'h264', audioCodec: 'mp2', width: 1920, height: 1080,

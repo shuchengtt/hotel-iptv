@@ -1,6 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, Delete, Edit, Upload, VideoPlay, WarningFilled } from '@element-plus/icons-vue'
+import {
+  ArrowDown,
+  ArrowUp,
+  CircleCheck,
+  Delete,
+  Edit,
+  Monitor,
+  Refresh,
+  Search,
+  Upload,
+  VideoCamera,
+  VideoPlay,
+  WarningFilled,
+} from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { adminApi } from '@/api/admin'
@@ -22,6 +35,9 @@ const uploading = ref(false)
 const activeOriginal = ref<ChannelDraft | null>(null)
 const probeResult = ref<ProbeResult | null>(null)
 const message = ref('')
+const searchTerm = ref('')
+const stateFilter = ref<'all' | 'enabled' | 'disabled'>('all')
+const sourceFilter = ref<'all' | 'unicast' | 'multicast'>('all')
 const form = reactive<ChannelDraft>({
   id: '', number: 1, name: '', slug: '', logoAssetId: null, sortOrder: 0,
   enabled: false, sourceType: 'rtsp', sourceUrl: '', sourceUsername: null,
@@ -36,9 +52,34 @@ function clone<T>(value: T): T {
 const sortedChannels = computed(() => [...draftStore.channels].sort(
   (left, right) => left.sortOrder - right.sortOrder || left.number - right.number,
 ))
+const enabledCount = computed(() => draftStore.channels.filter((channel) => channel.enabled).length)
+const healthyCount = computed(() => runtimeStreams.value.filter(
+  (stream) => stream.state === 'running' && stream.pathReady,
+).length)
+const reconnectingCount = computed(() => runtimeStreams.value.filter(
+  (stream) => stream.state === 'reconnecting' || stream.state === 'starting',
+).length)
+const viewerCount = computed(() => runtimeStreams.value.reduce((total, stream) => total + stream.readers, 0))
+const filteredChannels = computed(() => {
+  const keyword = searchTerm.value.trim().toLocaleLowerCase('zh-CN')
+  return sortedChannels.value.filter((channel) => {
+    const matchesKeyword = !keyword
+      || channel.name.toLocaleLowerCase('zh-CN').includes(keyword)
+      || String(channel.number).includes(keyword)
+      || channel.mediaPath.toLocaleLowerCase('zh-CN').includes(keyword)
+    const matchesState = stateFilter.value === 'all'
+      || (stateFilter.value === 'enabled' ? channel.enabled : !channel.enabled)
+    const matchesSource = sourceFilter.value === 'all' || channel.sourceMode === sourceFilter.value
+    return matchesKeyword && matchesState && matchesSource
+  })
+})
 
 function runtime(channelId: string): RuntimeStream | undefined {
   return runtimeStreams.value.find((item) => item.channelId === channelId)
+}
+
+function sortedIndex(channelId: string): number {
+  return sortedChannels.value.findIndex((item) => item.id === channelId)
 }
 
 function processingProfileLabel(value: RuntimeStream['processingProfile'] | ProbeResult['processingProfile']): string {
@@ -248,7 +289,44 @@ onMounted(async () => {
 
 <template>
   <div class="channels-page">
-    <PageHeader title="频道管理" description="维护本地常驻拉流频道与信号源草稿。" />
+    <PageHeader title="频道管理" description="维护本酒店电视转播流与信号源策略。" />
+
+    <section class="channel-health-summary" data-testid="channel-health-summary" aria-label="频道服务健康摘要">
+      <div class="health-metric">
+        <span class="health-icon health-icon-channel"><el-icon><VideoCamera /></el-icon></span>
+        <span><small>已启用频道</small><strong>{{ enabledCount }} / {{ draftStore.channels.length }}</strong><em>停用 {{ draftStore.channels.length - enabledCount }}</em></span>
+      </div>
+      <div class="health-metric">
+        <span class="health-icon health-icon-success"><el-icon><CircleCheck /></el-icon></span>
+        <span><small>正常运行</small><strong>{{ healthyCount }}</strong><em>本地流音视频就绪</em></span>
+      </div>
+      <div class="health-metric">
+        <span class="health-icon health-icon-warning"><el-icon><Refresh /></el-icon></span>
+        <span><small>重连中</small><strong>{{ reconnectingCount }}</strong><em>{{ reconnectingCount ? '正在尝试恢复' : '当前无重连任务' }}</em></span>
+      </div>
+      <div class="health-metric">
+        <span class="health-icon health-icon-terminal"><el-icon><Monitor /></el-icon></span>
+        <span><small>观看会话</small><strong>{{ viewerCount }}</strong><em>来自已发布本地流</em></span>
+      </div>
+    </section>
+
+    <section class="channel-workspace">
+      <div class="channel-toolbar" aria-label="频道筛选">
+        <el-input v-model="searchTerm" clearable placeholder="搜索频道名称、频道号或本地路径" data-testid="channel-search">
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-select v-model="stateFilter" aria-label="启用状态">
+          <el-option label="全部状态" value="all" />
+          <el-option label="已启用" value="enabled" />
+          <el-option label="已停用" value="disabled" />
+        </el-select>
+        <el-select v-model="sourceFilter" aria-label="接入方式">
+          <el-option label="全部接入方式" value="all" />
+          <el-option label="单播" value="unicast" />
+          <el-option label="组播" value="multicast" />
+        </el-select>
+        <el-button title="刷新运行状态" @click="refreshRuntimeStreams"><el-icon><Refresh /></el-icon>刷新</el-button>
+      </div>
 
     <section class="data-panel" v-loading="draftStore.loading">
       <div class="channel-table" role="table" aria-label="频道列表">
@@ -257,7 +335,7 @@ onMounted(async () => {
           <span>状态</span><span>观看会话</span><span>启用</span><span>操作</span>
         </div>
         <div
-          v-for="(channel, index) in sortedChannels"
+          v-for="channel in filteredChannels"
           :key="channel.id"
           class="channel-table-row"
           role="row"
@@ -267,7 +345,7 @@ onMounted(async () => {
             <button
               type="button"
               class="icon-command"
-              :disabled="index === 0"
+              :disabled="sortedIndex(channel.id) === 0 || filteredChannels.length !== sortedChannels.length"
               :data-testid="`move-up-${channel.id}`"
               title="上移频道"
               @click="move(channel, -1)"
@@ -275,7 +353,7 @@ onMounted(async () => {
             <button
               type="button"
               class="icon-command"
-              :disabled="index === sortedChannels.length - 1"
+              :disabled="sortedIndex(channel.id) === sortedChannels.length - 1 || filteredChannels.length !== sortedChannels.length"
               :data-testid="`move-down-${channel.id}`"
               title="下移频道"
               @click="move(channel, 1)"
@@ -328,7 +406,9 @@ onMounted(async () => {
             ><el-icon><Delete /></el-icon></button>
           </span>
         </div>
+        <div v-if="filteredChannels.length === 0" class="empty-row">暂无符合条件的频道</div>
       </div>
+    </section>
     </section>
 
     <ChannelPreviewDialog
